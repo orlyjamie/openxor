@@ -9,7 +9,7 @@ openxor is an open-source command-line toolkit and Go library for information-th
 
 The trade-off is key distribution. Before two parties can communicate, the pad has to travel physically on a removable drive: handed over in person, or posted or couriered in a tamper-evident bag. After that, only the scrambled messages and files travel over the network; the pad itself never does. Every byte sent uses up one byte of the pad, so a new drive has to be handed over or posted when it runs out.
 
-> **openxor is experimental and has not been independently audited.** It is not a replacement for TLS, Signal or PGP in everyday use. The command-line tool is still being written, and there is no release yet. You can already generate a pair of vaults, send and read messages and files, and check a computer with `openxor selftest`. For now pads come from the computer's standard randomness, so openxor labels them "standard randomness: not P = NP-proof". Scrambling files into shards, hardware randomness and signed releases are still to come.
+> **openxor is experimental and has not been independently audited.** It is not a replacement for TLS, Signal or PGP in everyday use. The command-line tool is still being written, and there is no release yet. You can already generate a pair of vaults, send and read messages and files, scramble files into shards, and check a computer with `openxor selftest`. Pads are made from hardware randomness on any computer: timing jitter everywhere, the processor's noise instruction where there is one, and a USB generator if you add one. Shards are still made from the computer's standard randomness, so openxor says they are not yet P = NP-proof. Signed releases are still to come.
 
 **Website:** [openxor.com](https://openxor.com) · [How it works](https://openxor.com/how) · [Walkthrough](https://openxor.com/walkthrough) · [White paper (draft)](docs/whitepaper.md)
 
@@ -17,15 +17,15 @@ The trade-off is key distribution. Before two parties can communicate, the pad h
 
 - One-time pad encryption of text and files. Each pad byte is used once, then erased.
 - One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.
-- Every pad byte passes the NIST SP 800-90B health tests, and `openxor selftest` checks this computer's randomness, the published test results and how long unlocking takes.
+- Pads made from hardware randomness on the computer you already have: timing jitter on every computer, `RDSEED` or `RNDRRS` where the processor has it, and a USB generator with `--rng`. Each source passes the NIST SP 800-90B health tests, goes through a Toeplitz extractor, and is mixed with the computer's own randomness. `openxor selftest` checks this computer's randomness and hardware sources, the published test results and how long unlocking takes.
 - Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each vault is password-locked (Argon2id, AES-256).
-- One program for macOS, Windows and Linux. No network code, no accounts, no telemetry.
-- Go packages for use in other programs: `mac`, `message` and `vault`.
+- Files kept for yourself: `openxor scramble` turns a file, a folder or a typed secret into shards kept in different places: two by default, both required, or any number with `--shards` and `--required`.
+- One program for macOS, Windows and Linux. No network code, checked for every system openxor is built for; no accounts, no telemetry.
+- Go packages for use in other programs: `mac`, `message`, `shard` and `vault`.
 
 ## Planned features
 
-- Pads generated from hardware randomness, mixed with the computer's own.
-- Files kept for yourself: `openxor scramble` turns a file into shards kept in different places: two by default, both required, or any number with `--shards` and `--required`.
+- Shards made from hardware randomness, like pads.
 - One static binary for each system, built reproducibly, with signed build provenance.
 
 ## Why it exists
@@ -62,26 +62,21 @@ The website's [how it works](https://openxor.com/how) page shows each step in di
 
 | Command | What it does |
 |---|---|
-| `openxor` | interactive menu: pick and unlock a vault, then send, read, generate a pair of vaults or check status; start here |
-| `openxor generate` | generate a pair of vaults with matching pads: yours and your contact's |
+| `openxor` | interactive menu: pick and unlock a vault, then send, read, generate a pair of vaults or check status; or scramble and unscramble, which need no vault; start here |
+| `openxor generate` | generate a pair of vaults with matching pads made from hardware randomness: yours and your contact's. Without --size it picks a size that takes about 10 minutes; --rng PATH adds a USB generator; --standard-randomness allows pads without hardware randomness, labelled not P = NP-proof |
 | `openxor open` | open a vault you were given: type its pickup code once, then choose your own password |
 | `openxor send` | scramble a message or file for a contact |
 | `openxor receive` | check, unscramble, then erase those pad bytes |
 | `openxor status` | how much pad is left for each contact |
-| `openxor selftest` | check that openxor works on this computer: the published results, messages, vaults and erasing, the randomness health tests, and how long unlocking takes |
+| `openxor scramble FILE` | turn a file, folder or typed secret into shards: two by default, both required |
+| `openxor scramble FILE --shards 3 --required 2` | three shards, any two rebuild the file |
+| `openxor unscramble SHARD...` | rebuild a file, folder or typed secret from enough of its shards |
+| `openxor selftest` | check that openxor works on this computer: the published results, messages, vaults and erasing, the randomness health tests, the hardware randomness it finds and how fast it is (--rng PATH checks a USB generator), and how long unlocking takes |
 | `openxor selftest --harder` | the same, but time unlocking with the --harder settings; run it on both computers before generating a pair of vaults with --harder |
 | `openxor forget NAME` | erase a contact's pads for good |
 | `openxor forget --no-preserve [--vault FILE] [--practice]` | emergency wipe of a whole vault without its password, confirmed by typing three random words and a 3-second countdown that any key cancels; --practice deletes nothing |
 
 Run `openxor help` for every option.
-
-## Planned commands
-
-| Command | What it does |
-|---|---|
-| `openxor scramble` | turn a file into shards: two by default, both required |
-| `openxor scramble --shards 3 --required 2` | three shards, any two rebuild the file |
-| `openxor unscramble` | rebuild a file from enough of its shards |
 
 ## What survives P = NP
 
@@ -114,20 +109,39 @@ go install openxor.com/cmd/openxor@latest
 
 Prebuilt binaries for macOS, Windows and Linux, with fingerprints and signed build records, will be on the [download page](https://openxor.com/#download).
 
-## Verifying downloads (planned)
+## Verifying downloads
 
-GitHub Actions will build each release from a tagged commit, and each release will include:
+GitHub Actions builds every release from a tagged commit on `main` whose tests passed (`.github/workflows/release.yml`). The same commit is built separately on a Linux, a macOS and a Windows machine, and the release is made only if all three produce byte-for-byte identical files. The workflow makes a draft release, and nothing is public until it is published by hand. There is no release yet. Each release will include:
 
-- reproducible Go builds, so anyone can rebuild a release and get byte-identical files;
-- a `SHA256SUMS` file and a signed build-provenance attestation for every binary;
-- the release's file list and fingerprints, written into the website by the same workflow, so the site never shows hand-copied hashes.
+- the six programs: `openxor-<version>-<os>-<arch>` for macOS (`darwin`), Linux (`linux`) and Windows (`windows`, ending in `.exe`), each for Intel/AMD (`amd64`) and ARM (`arm64`) processors;
+- `SHA256SUMS`, the SHA-256 fingerprint of every program;
+- `release.json`, the same files and fingerprints, which the download section of openxor.com shows.
 
-To verify a download:
+To check a download, work out its fingerprint and compare it with the one in `SHA256SUMS` and on the download page:
 
 ```
-shasum -a 256 openxor-<version>-<os>-<arch>
-gh attestation verify openxor-<version>-<os>-<arch> --repo orlyjamie/openxor
+shasum -a 256 openxor-0.1.0-darwin-arm64                     # macOS
+sha256sum openxor-0.1.0-linux-amd64                          # Linux
+certutil -hashfile openxor-0.1.0-windows-amd64.exe SHA256    # Windows
 ```
+
+Each program also has a signed build record showing that GitHub Actions built it from this repository. Check it with the GitHub command-line tool:
+
+```
+gh attestation verify openxor-0.1.0-darwin-arm64 --repo orlyjamie/openxor
+```
+
+To rebuild a release yourself, you need Go and git (on Windows, type these into Git Bash):
+
+```
+git clone https://github.com/orlyjamie/openxor && cd openxor
+git checkout v0.1.0
+scripts/release.sh build 0.1.0 rebuilt
+curl -fsSLO https://github.com/orlyjamie/openxor/releases/download/v0.1.0/SHA256SUMS
+diff SHA256SUMS rebuilt/SHA256SUMS && echo "identical to the release"
+```
+
+The script uses the exact Go version named in `go.mod` (Go downloads it first if yours is different) and the same settings as the release workflow. It ignores Go settings saved on your computer, so the files come out byte-for-byte identical. Use Go from go.dev: a Go that a Linux distribution has patched may build different files even though it reports the same version.
 
 ## Repository layout
 
@@ -137,31 +151,38 @@ gh attestation verify openxor-<version>-<os>-<arch> --repo orlyjamie/openxor
 | `mac/` | the one-time MAC (white paper section 4.2) |
 | `message/` | the message format and its `oxr:` and block encodings (section 7) |
 | `vault/` | the locked vault file holding contacts and pads (sections 6, 8 and 9) |
+| `shard/` | threshold secret sharing and the shard file format, for `scramble` and `unscramble` (sections 4.3 and 10) |
 | `internal/cli/` | the commands, the interactive menu and the emergency wipe |
-| `internal/entropy/` | the NIST SP 800-90B health tests that `openxor generate` runs on its randomness |
+| `internal/hwrand/` | hardware randomness: timing jitter, the processor's noise instruction and USB generators, their health tests, the Toeplitz extractor and the mixing (white paper section 5) |
+| `internal/entropy/` | the NIST SP 800-90B health tests and min-entropy estimates, used on all randomness, including the standard randomness that `openxor scramble` uses |
 | `internal/vectors/` | the published test vectors (white paper appendix A) and the test pad they are made from |
 | `internal/words/` | the EFF long word list, for pickup codes and the emergency wipe's three words |
 | `internal/pad/` | one-time pad primitives (XOR so far) |
 | `docs/whitepaper.md` | the white paper: the design in full |
 | `scripts/check_vectors.py` | checks the test vectors with a second implementation, written in Python from the white paper alone |
+| `scripts/check_extractor.py` | checks the extractor's known answers with a second implementation, in Python |
 | `.github/workflows/test.yml` | tests on macOS, Windows and Linux, x64 and ARM, on every push |
+| `.github/workflows/release.yml` | builds each release on Linux, macOS and Windows, checks the files are identical, and makes a draft GitHub release, only for a tagged commit on main whose tests passed |
+| `scripts/release.sh` | builds the release files, so anyone can rebuild a release and compare fingerprints |
 | `.github/workflows/tidy.yml` | run by hand to compute `go.mod` and `go.sum` on GitHub's machines |
 | `site/` | the website: `index.html`, `how.html`, `walkthrough.html` |
 | `site/art/` | line drawings used in the website's figures |
-| `scripts/build_site.py` | builds the website into `dist/site/` with a strict Content-Security-Policy |
+| `scripts/build_site.py` | builds the website into `dist/site/` with a strict Content-Security-Policy; `--release release.json` lists a release in the download section |
 
 ## Development
 
-Tests run on GitHub Actions on six machines: macOS (Apple silicon and Intel), Windows (x64 and ARM) and Linux (x64 and ARM), plus a cross-build of every release target. A separate job checks the published test vectors with a second implementation, written in Python from the white paper alone. Nothing needs to run on your own machine.
+Tests run on GitHub Actions on six machines: macOS (Apple silicon and Intel), Windows (x64 and ARM) and Linux (x64 and ARM), plus a cross-build of every release target and a check that no networking package is built into openxor for any of them. On each machine, a "Hardware randomness" step logs the sources it finds, their estimates and their speed. A separate job checks the published test vectors and the extractor's known answers with second implementations, written in Python. Nothing needs to run on your own machine.
 
 The Go module path is `openxor.com`. The website tells Go where the code lives: `scripts/build_site.py` adds a `go-import` line to the home page and writes a small page for every public Go package, and CI checks both the live pages and a real `go install` on every push.
 
 The website has no build dependencies. To publish it:
 
 ```
-python3 scripts/build_site.py
+python3 scripts/build_site.py                          # once there is a release: --release release.json
 wrangler pages deploy dist/site --project-name openxor --branch main
 ```
+
+To make a release, tag a commit on main whose tests passed and push the tag (`git tag v0.1.0 <commit>` then `git push origin v0.1.0`). Look over the draft release on GitHub, press Publish release, then rebuild the site with that release's `release.json`.
 
 ## Author and licence
 

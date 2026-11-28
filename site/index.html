@@ -162,9 +162,9 @@
     <ul class="limits">
       <li><span>—</span><span>One-time pad encryption of text and files. Each pad byte is used once, then erased.</span></li>
       <li><span>—</span><span>One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.</span></li>
-      <li><span>—</span><span>Pads generated from hardware randomness. Every pad byte passes the NIST SP 800-90B health tests, and <code>openxor selftest</code> checks this computer's randomness, the published test results and how long unlocking takes.</span></li>
+      <li><span>—</span><span>Pads made from hardware randomness on the computer you already have: timing jitter on every computer, plus the processor's noise circuit (RDSEED) on Intel and AMD, and a USB generator if you add one. Every source is checked with the NIST SP 800-90B health tests, then mixed with the computer's own randomness. <code>openxor selftest</code> shows which sources this computer has and how fast it makes pads.</span></li>
       <li><span>—</span><span>Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each drive is password-locked (Argon2id, AES-256).</span></li>
-      <li><span>—</span><span>Files kept for yourself: <code>openxor scramble</code> turns a file into shards kept in different places: two by default, both required, or any number with <code>--shards</code> and <code>--required</code>.</span></li>
+      <li><span>—</span><span>Files kept for yourself: <code>openxor scramble</code> turns a file, a folder or a typed secret into shards kept in different places: two by default, both required, or any number with <code>--shards</code> and <code>--required</code>.</span></li>
       <li><span>—</span><span>One static binary for macOS, Windows and Linux. No network code, no accounts, no telemetry.</span></li>
       <li><span>—</span><span>Reproducible builds with signed build provenance.</span></li>
       <li><span>—</span><span>Go packages for use in other programs.</span></li>
@@ -249,14 +249,14 @@ choose 1–4 › <span class="cursor">█</span></pre>
   <summary>Commands</summary>
   <div class="body">
     <table class="cmds">
-      <tr><td>openxor</td><td>interactive menu; start here</td></tr>
-      <tr><td>openxor generate</td><td>generate a pair of vaults with matching pads: yours and your contact's</td></tr>
+      <tr><td>openxor</td><td>interactive menu, including scramble and unscramble, which need no vault; start here</td></tr>
+      <tr><td>openxor generate</td><td>generate a pair of vaults with matching pads made from hardware randomness: yours and your contact's</td></tr>
       <tr><td>openxor send</td><td>scramble a message or file for a contact</td></tr>
       <tr><td>openxor receive</td><td>check, unscramble, then wipe those pad bytes</td></tr>
       <tr><td>openxor status</td><td>how much pad is left for each contact</td></tr>
-      <tr><td>openxor selftest</td><td>check that openxor works on this computer: the published results, vaults and erasing, the randomness, and how long unlocking takes</td></tr>
-      <tr><td>openxor scramble</td><td>turn a file into shards: two by default, both required</td></tr>
-      <tr><td>openxor unscramble</td><td>rebuild a file from enough of its shards</td></tr>
+      <tr><td>openxor selftest</td><td>check that openxor works on this computer: the published results, vaults and erasing, the randomness and the hardware sources it finds, and how long unlocking takes</td></tr>
+      <tr><td>openxor scramble</td><td>turn a file, folder or typed secret into shards: two by default, both required</td></tr>
+      <tr><td>openxor unscramble</td><td>rebuild a file, folder or typed secret from enough of its shards</td></tr>
       <tr><td>openxor forget</td><td>wipe a contact's pads for good</td></tr>
     </table>
   </div>
