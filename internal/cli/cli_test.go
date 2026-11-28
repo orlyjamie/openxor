@@ -306,8 +306,8 @@ func TestVaultOpenElsewhere(t *testing.T) {
 	if _, err := os.Stat("alex.oxv"); err == nil {
 		t.Error("generate made a contact's vault although the user's vault was open elsewhere")
 	}
-	// The menu says so, then lists the vaults again: quit (5).
-	if _, errOut, code := runScript(t, newScript("1", "5")); code != 0 || !strings.Contains(errOut, says) || strings.Contains(errOut, "Unlocked") {
+	// The menu says so, then lists the vaults again: quit (q).
+	if _, errOut, code := runScript(t, newScript("1", "q")); code != 0 || !strings.Contains(errOut, says) || strings.Contains(errOut, "Unlocked") {
 		t.Errorf("menu: code %d\n%s", code, errOut)
 	}
 

@@ -335,8 +335,8 @@ func TestMenuGenerateFails(t *testing.T) {
 	defer func() { systemRandom = saved }()
 	// Generate a new pair (1) as in TestMenuNewUser, with randomness that has
 	// broken down. Both new vaults are removed again, and the menu lists the
-	// vaults in the folder again: there are none, so quit is 3.
-	_, errOut, code := runScript(t, newScript("1", "jamie", "sam", "", "", "64KB", jamiePW, jamiePW, "3"))
+	// vaults in the folder again: there are none, so quit (q).
+	_, errOut, code := runScript(t, newScript("1", "jamie", "sam", "", "", "64KB", jamiePW, jamiePW, "q"))
 	if code != 0 {
 		t.Fatalf("menu: code %d\n%s", code, errOut)
 	}
