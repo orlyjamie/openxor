@@ -129,7 +129,12 @@ func printScrambled(stderr io.Writer, s shard.Secret, k, n int, names []string) 
 		fmt.Fprintln(stderr, "  however much computing power is used on them.")
 	}
 	fmt.Fprintf(stderr, "  Before saving, openxor rebuilt %s in memory %s,\n", what, how)
-	fmt.Fprintln(stderr, "  and each copy matched the original. Then it read each saved shard back to check it.")
+	if checks == 1 {
+		fmt.Fprintln(stderr, "  and it matched the original exactly. Then it read each saved shard")
+	} else {
+		fmt.Fprintln(stderr, "  and every copy matched the original exactly. Then it read each saved shard")
+	}
+	fmt.Fprintln(stderr, "  back to check it.")
 	fmt.Fprintln(stderr)
 	fmt.Fprintln(stderr, "Next:")
 	fmt.Fprintln(stderr, "  1. Keep each shard in a different place, for example one on a USB stick in a")

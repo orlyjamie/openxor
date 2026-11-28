@@ -280,6 +280,9 @@ func TestScrambleAFolder(t *testing.T) {
 	if !strings.Contains(errOut, "did NOT delete the folder My Folder") {
 		t.Errorf("scramble should say the folder is still there:\n%s", errOut)
 	}
+	if !strings.Contains(errOut, "from every combination of 2 shards (3 combinations),\n  and every copy matched") {
+		t.Errorf("scramble should say how it checked the shards:\n%s", errOut)
+	}
 	if linked && !strings.Contains(errOut, "Left out link") {
 		t.Errorf("scramble should say it left out the link:\n%s", errOut)
 	}
