@@ -311,7 +311,7 @@ const MENU = [
   ["What would you like to do?", "hl"],
   "  1) Send a message or file",
   "  2) Read a message",
-  "  3) New contact",
+  "  3) Generate a pair of vaults",
   "  4) Status",
   "  q) Quit and lock"
 ];
@@ -331,9 +331,9 @@ const STEPS = [
       await a.sleep(900); a.usb("S", true); await a.line("# Samsung T7 500 GB connected (external SSD)", "dim");
       await a.sleep(900);
     }},
-  { title: "Make a new contact",
+  { title: "Generate a pair of vaults",
     who: "Jamie",
-    text: "Jamie runs openxor, picks “new contact”, types Sam's name and chooses a password. openxor writes the same random pads to both drives, checks them byte for byte, and copies itself onto Sam's drive. Sam's drive gets a pickup code.",
+    text: "Jamie runs openxor, picks “generate a pair of vaults”, types Sam's name and chooses a password. openxor writes the same random pads to both drives, checks them byte for byte, and copies itself onto Sam's drive. Sam's drive gets a pickup code.",
     notes: ["Nothing is written to the laptop's own disk.", "openxor keeps the laptop awake while it writes.", "The size is automatic: 1 GB for Jamie's messages to Sam and 1 GB for Sam's messages to Jamie. That's years of messages."],
     run: async a => {
       a.who("Jamie");
@@ -441,7 +441,7 @@ const STEPS = [
       await a.ask("> ", "q");
       await a.line("Locked. Ejecting drive… done", "dim"); a.usb("J", false);
       await a.sleep(800);
-      a.banner("That's it: make two drives, hand one over, then post and paste."); await a.sleep(2800);
+      a.banner("That's it: generate a pair of vaults, hand one over, then post and paste."); await a.sleep(2800);
     }}
 ];
 

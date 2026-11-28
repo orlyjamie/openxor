@@ -46,11 +46,11 @@ This is preparation, not a prediction. P = NP may never be proven, and a proof m
 
 openxor creates a pad, a big file of random bytes, and saves an identical copy on two drives. In fact it makes two pads per contact: one only for messages Jamie sends to Sam, the other only for messages Sam sends to Jamie.
 
-1. **Make.** Plug two drives into your computer: USB sticks, SSDs, SD cards, anything. openxor saves the same pads on both.
+1. **Generate.** Plug two drives into your computer: USB sticks, SSDs, SD cards, anything. openxor saves the same pads on both.
 2. **Give.** Hand one drive to your contact in person, or post it in a tamper-evident bag. The pickup code goes separately: said out loud or in a phone call, never in the same parcel.
 3. **Send.** openxor scrambles your message using the next unused bytes of the pad, about one per letter, and erases those bytes from your drive. You send the scrambled text any way you like, even as a public post.
 4. **Read.** Your contact pastes the scrambled text into openxor, which unscrambles it with the same bytes from their drive, then erases them there too. No copy of those bytes exists any more, so that text can never be unscrambled again.
-5. **Renew.** When the pad runs low, make new drives and hand over or post one again. openxor tells you how much is left.
+5. **Renew.** When the pad runs low, generate a new pair of vaults and hand over or post one again. openxor tells you how much is left.
 
 The website's [how it works](https://openxor.com/how) page shows each step in diagrams, including several contacts on one drive and what happens if a drive is stolen.
 
@@ -59,7 +59,7 @@ The website's [how it works](https://openxor.com/how) page shows each step in di
 | Command | What it does |
 |---|---|
 | `openxor` | interactive menu; start here |
-| `openxor make` | set up a new contact on two drives |
+| `openxor generate` | generate a pair of vaults with matching pads: yours and your contact's |
 | `openxor send` | scramble a message or file for a contact |
 | `openxor receive` | check, unscramble, then erase those pad bytes |
 | `openxor status` | how much pad is left for each contact |

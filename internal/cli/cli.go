@@ -27,9 +27,6 @@ import (
 // Version is set at release time with -ldflags "-X openxor.com/internal/cli.Version=...".
 var Version = "0.0.0-dev"
 
-// makeCmd is the name of the command that sets up a contact.
-const makeCmd = "make"
-
 // testSettings, when set by tests in this package, replaces the Argon2id
 // settings so tests run quickly. It cannot be set from outside the package.
 var testSettings *vault.Settings
@@ -37,7 +34,7 @@ var testSettings *vault.Settings
 var usage = `openxor: one-time pads that stay secure even if P = NP
 
 Usage:
-  openxor ` + makeCmd + ` --vault YOU.oxv --name YOU --contact NAME --contact-vault NAME.oxv [--size 1GB] [--harder]
+  openxor generate --vault YOU.oxv --name YOU --contact NAME --contact-vault NAME.oxv [--size 1GB] [--harder]
   openxor open --vault FILE
   openxor send --vault FILE --to NAME [--file FILE] [--block] [--out FILE]
   openxor receive --vault FILE [--in FILE] [--out-dir DIR]
@@ -62,8 +59,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	var err error
 	switch args[0] {
-	case makeCmd:
-		err = cmdMake(args[1:], stdin, stdout, stderr)
+	case "generate":
+		err = cmdGenerate(args[1:], stdin, stdout, stderr)
 	case "open":
 		err = cmdOpen(args[1:], stdin, stdout, stderr)
 	case "send":
@@ -284,8 +281,11 @@ func printStatus(v *vault.Vault, path string, stdout io.Writer) {
 	}
 }
 
-func cmdMake(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	fs := newFlags(makeCmd, stderr)
+// cmdGenerate generates a pair of vaults holding matching pads: the user's own
+// (created, or opened if it exists) and a new one for their contact, locked
+// with a pickup code.
+func cmdGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs := newFlags("generate", stderr)
 	vaultPath := fs.String("vault", "", "your vault file; created if it doesn't exist")
 	you := fs.String("name", "", "your name, as your contact will see it")
 	them := fs.String("contact", "", "your contact's name")
@@ -343,8 +343,8 @@ func cmdMake(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(stderr, `✓ Contact made: you appear as %q in %s's vault, and they appear as %q in yours.
-  Both vaults hold identical pads (checked byte for byte), %s in each direction.
+	fmt.Fprintf(stderr, `✓ Generated a pair of vaults with matching pads, %s in each direction,
+  checked byte for byte. In %s you are %q; in your vault they are %q.
   Randomness: this computer's standard generator, so these pads are not yet P = NP-proof.
 
 Next:
@@ -354,7 +354,7 @@ Next:
   3. They run: openxor open --vault %s
 
 Pickup code (shown once):
-`, *you, *them, *them, humanSize(size), *themPath, *them, filepath.Base(*themPath))
+`, humanSize(size), filepath.Base(*themPath), *you, *them, *themPath, *them, filepath.Base(*themPath))
 	fmt.Fprintln(stdout, code)
 	return nil
 }
@@ -467,7 +467,21 @@ func cmdSend(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			return err
 		}
 		p = message.Plain{Kind: message.KindFile, Name: filepath.Base(*file), Content: data}
-	} else {
+		if _, err := message.Need(p); err != nil {
+			return err
+		}
+	}
+
+	// Unlock first, so the password is asked for before the message is typed.
+	v, err := openVault(*path, *pwFile, stdin, stderr)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	if err := hasContact(v, *to); err != nil {
+		return err
+	}
+	if *file == "" {
 		if terminal(stdin) != nil {
 			fmt.Fprintln(stderr, "Type your message, then press Ctrl-D (Ctrl-Z then Enter on Windows):")
 		}
@@ -485,12 +499,6 @@ func cmdSend(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-
-	v, err := openVault(*path, *pwFile, stdin, stderr)
-	if err != nil {
-		return err
-	}
-	defer v.Close()
 	off, pad, err := v.Take(*to, n)
 	if err != nil {
 		return err
@@ -525,6 +533,21 @@ func cmdSend(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stderr, "✓ %d pad bytes used, and already erased from your vault.\n", n)
 	return nil
+}
+
+// hasContact reports a helpful error if the vault has no contact called name.
+func hasContact(v *vault.Vault, name string) error {
+	var names []string
+	for _, c := range v.Contacts() {
+		if c.Name == name {
+			return nil
+		}
+		names = append(names, c.Name)
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("this vault has no contacts yet; run openxor generate first")
+	}
+	return fmt.Errorf("there's no contact called %q in this vault; your contacts are: %s", name, strings.Join(names, ", "))
 }
 
 // writeNew creates name with data, refusing to overwrite an existing file.
@@ -684,6 +707,6 @@ func cmdForget(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err := v.Forget(name); err != nil {
 		return err
 	}
-	fmt.Fprintf(stderr, "✓ Erased both pads shared with %s. Tell them to run: openxor forget %s\n", name, "<your name>")
+	fmt.Fprintf(stderr, "✓ Erased both pads shared with %s. Tell them, so they can forget you on their side too.\n", name)
 	return nil
 }

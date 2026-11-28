@@ -1,6 +1,6 @@
 # openxor white paper
 
-**Draft 0.1.3 · 29 November 2026 · Jamieson O'Reilly**
+**Draft 0.1.4 · 29 November 2026 · Jamieson O'Reilly**
 
 > **Status.** This is a design draft for review. openxor is being built to this specification in its [GitHub repository](https://github.com/orlyjamie/openxor). At Draft 0.1, the XOR primitive and the cross-platform test pipeline exist; the rest is in progress. Nothing has been audited, and every format below may change before version 1.0. Changes are listed in the change log at the end. Where the draft makes a choice that is not settled, it says so and lists the question under [Open questions](#open-questions).
 
@@ -122,7 +122,7 @@ where `H` comes from a hardware entropy source and `S` from the operating system
 1. an external hardware random number generator on USB, read raw and conditioned by openxor;
 2. the CPU's entropy instruction where the operating system lets programs use it: `RDSEED` on x86, `RNDRRS` on Arm processors that have it.
 
-**Health tests.** Raw hardware output passes the repetition count test and the adaptive proportion test from NIST SP 800-90B before use. If a test fails, `openxor make` stops.
+**Health tests.** Raw hardware output passes the repetition count test and the adaptive proportion test from NIST SP 800-90B before use. If a test fails, `openxor generate` stops.
 
 **When no hardware source is available,** for example on Apple silicon Macs, which as far as we know do not expose a hardware random instruction to programs, openxor will make pads only with an explicit `--standard-randomness` flag. Pads made that way are permanently labelled in the vault and shown as "standard randomness: not P = NP-proof" by `openxor status`. This is an open question (Open question 2).
 
@@ -167,7 +167,7 @@ A random 32-byte **vault key** encrypts everything in the vault. The header stor
 **Settings.** Every vault uses the same fixed settings: 256 MiB of memory, 3 passes and 4 lanes, so each password guess takes about a second on a typical laptop. Because the settings are fixed, a vault made on a fast computer opens on a slower one; this matters because one person usually makes both vaults.
 
 - `openxor selftest` measures how long one unlock takes on the current computer, and warns if it takes longer than 5 seconds or the computer cannot spare the memory.
-- `--harder` uses 1 GiB of memory and 4 passes, for people who accept slower unlocking in exchange for slower guessing. The settings are recorded in the vault header, so every computer that opens the vault uses them; before making a contact with `--harder`, both people should run `openxor selftest --harder`.
+- `--harder` uses 1 GiB of memory and 4 passes, for people who accept slower unlocking in exchange for slower guessing. The settings are recorded in the vault header, so every computer that opens the vault uses them; before generating a pair of vaults with `--harder`, both people should run `openxor selftest --harder`.
 
 At these settings, a thief guessing offline at one guess per second per computer needs about three hours to try the 10,000 most common passwords, and longer than any realistic attack to guess a six-word random password.
 
@@ -222,9 +222,11 @@ To anyone without the pad: the rounded length, and the offset. The offset reveal
 
 ## 8. Procedures
 
-### 8.1 Making a contact
+### 8.1 Generating a pair of vaults
 
-1. The user plugs in two drives (or chooses `--files` to make two vault files).
+`openxor generate` creates a pair of vaults holding matching pads: the user's own and one for their contact. If the user's vault already exists, the new pads are added to it alongside the pads for other contacts.
+
+1. The user plugs in two drives, or names two vault files.
 2. openxor creates or unlocks the user's own vault, and creates a vault for the contact locked with a new pickup code.
 3. openxor generates two pads (section 5) and writes them, chunk by chunk, to both vaults. Nothing is written to the computer's own disk.
 4. openxor reads both vaults back and checks that the pads are identical, then copies the program onto the contact's drive.
@@ -370,6 +372,7 @@ Signatures and the checksum database are computational. Rebuilding from source a
 
 ## Change log
 
+- **Draft 0.1.4 · 29 November 2026.** `make` renamed `generate`, which generates a pair of vaults (section 8.1).
 - **Draft 0.1.3 · 29 November 2026.** `split` and `join` merged into `scramble` and `unscramble`, which make shards: two by default, both required, or any number with `--shards` and `--required` (section 10).
 - **Draft 0.1.2 · 29 November 2026.** Added `scramble` and `unscramble`, and why there is no single-file password mode (section 10).
 - **Draft 0.1.1 · 29 November 2026.** Argon2id settings decided: fixed for every vault, with a `selftest` warning and an optional `--harder` setting (open question 5). Test message for the vectors chosen.

@@ -88,7 +88,7 @@
   .inv { background: var(--fg); color: var(--bg); padding: 0 1ch; }
   .ok { background: var(--lab); padding: 0 1ch; }
 
-  .steps { display: grid; grid-template-columns: 4ch 7ch 1fr; row-gap: var(--lh); }
+  .steps { display: grid; grid-template-columns: 4ch 10ch 1fr; row-gap: var(--lh); }
   .steps .n { color: var(--dim); }
   pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
   .term .g { background: var(--fg); color: var(--bg); }
@@ -218,11 +218,11 @@
   <summary>How it works</summary>
   <div class="body">
     <div class="steps">
-      <span class="n">01</span><span class="w">MAKE</span><span class="d">Plug two drives into your computer: USB sticks, SSDs, SD cards, anything. openxor saves the same pad, a big file of random bytes, on both.</span>
+      <span class="n">01</span><span class="w">GENERATE</span><span class="d">Plug two drives into your computer: USB sticks, SSDs, SD cards, anything. openxor saves the same pad, a big file of random bytes, on both.</span>
       <span class="n">02</span><span class="w">GIVE</span><span class="d">Hand one drive to your contact in person, or post it in a tamper-evident bag. The pickup code goes separately: said out loud or in a phone call, never in the same parcel.</span>
       <span class="n">03</span><span class="w">SEND</span><span class="d">Type a message and get one line of scrambled text. Post it anywhere, even publicly. The pad bytes it used are already erased.</span>
       <span class="n">04</span><span class="w">READ</span><span class="d">Your contact pastes the line into openxor and reads it. Their copy of those bytes is erased too.</span>
-      <span class="n">05</span><span class="w">RENEW</span><span class="d">When the pad runs low, make new drives and hand over or post one again. openxor tells you how much is left.</span>
+      <span class="n">05</span><span class="w">RENEW</span><span class="d">When the pad runs low, generate a new pair of vaults and hand over or post one again. openxor tells you how much is left.</span>
     </div>
     <p></p>
     <fieldset class="term">
@@ -236,7 +236,7 @@ openxor 0.1.0 · drive KINGSTON 32GB unlocked
 
   <span class="g">1</span>  send a message
   2  read a message
-  3  set up a new contact
+  3  generate a pair of vaults
   4  status
   q  quit
 
@@ -250,7 +250,7 @@ choose 1–4 › <span class="cursor">█</span></pre>
   <div class="body">
     <table class="cmds">
       <tr><td>openxor</td><td>interactive menu; start here</td></tr>
-      <tr><td>openxor make</td><td>set up a new contact on two drives</td></tr>
+      <tr><td>openxor generate</td><td>generate a pair of vaults with matching pads: yours and your contact's</td></tr>
       <tr><td>openxor send</td><td>scramble a message or file for a contact</td></tr>
       <tr><td>openxor receive</td><td>check, unscramble, then wipe those pad bytes</td></tr>
       <tr><td>openxor status</td><td>how much pad is left for each contact</td></tr>

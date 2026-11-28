@@ -41,18 +41,18 @@ func TestEndToEnd(t *testing.T) {
 	jamie := filepath.Join(dir, "jamie.oxv")
 	sam := filepath.Join(dir, "sam.oxv")
 
-	// Jamie makes both vaults.
-	out, errOut, code := run(t, "", makeCmd, "--vault", jamie, "--name", "jamie", "--contact", "sam",
+	// Jamie generates a pair of vaults.
+	out, errOut, code := run(t, "", "generate", "--vault", jamie, "--name", "jamie", "--contact", "sam",
 		"--contact-vault", sam, "--size", "64KB", "--password-file", pwJamie)
 	if code != 0 {
-		t.Fatalf("%s: %s", makeCmd, errOut)
+		t.Fatalf("%s: %s", "generate", errOut)
 	}
 	pickup := strings.TrimSpace(out)
 	if len(strings.Fields(pickup)) != 5 {
 		t.Fatalf("expected a pickup code on stdout, got %q", out)
 	}
 	if !strings.Contains(errOut, "never in the same parcel or message") {
-		t.Fatalf("%s should explain how to hand over the vault:\n%s", makeCmd, errOut)
+		t.Fatalf("%s should explain how to hand over the vault:\n%s", "generate", errOut)
 	}
 	codeFile := writeFile(t, dir, "pickup", "  "+strings.ToUpper(pickup)+"\n")
 
@@ -69,6 +69,11 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if _, _, code := run(t, "", "status", "--vault", sam, "--password-file", codeFile); code != 1 {
 		t.Fatal("the pickup code still opens the vault after first use")
+	}
+
+	// Sending to someone who isn't a contact fails before anything is used.
+	if _, errOut, code := run(t, "hi\n", "send", "--vault", jamie, "--to", "alex", "--password-file", pwJamie); code != 1 || !strings.Contains(errOut, `no contact called "alex"`) {
+		t.Fatalf("send to an unknown contact: code %d, %s", code, errOut)
 	}
 
 	// Jamie sends a line; Sam reads it once.
@@ -138,9 +143,9 @@ func TestMistakes(t *testing.T) {
 		{"unknown command", "", []string{"encrypt"}, 2, "unknown command"},
 		{"missing flag", "", []string{"status"}, 2, "--vault"},
 		{"no vault file", "", []string{"status", "--vault", vaultPath, "--password-file", pw}, 1, ""},
-		{"bad size", "", []string{makeCmd, "--vault", vaultPath, "--name", "a", "--contact", "b", "--contact-vault", filepath.Join(dir, "b.oxv"), "--size", "lots"}, 2, "size"},
+		{"bad size", "", []string{"generate", "--vault", vaultPath, "--name", "a", "--contact", "b", "--contact-vault", filepath.Join(dir, "b.oxv"), "--size", "lots"}, 2, "size"},
 		{"not a message", "hello", []string{"receive", "--vault", vaultPath, "--password-file", pw}, 1, "isn't an openxor message"},
-		{"short password", "", []string{makeCmd, "--vault", vaultPath, "--name", "a", "--contact", "b", "--contact-vault", filepath.Join(dir, "c.oxv"), "--password-file", writeFile(t, dir, "short", "abc\n")}, 1, "at least 8"},
+		{"short password", "", []string{"generate", "--vault", vaultPath, "--name", "a", "--contact", "b", "--contact-vault", filepath.Join(dir, "c.oxv"), "--password-file", writeFile(t, dir, "short", "abc\n")}, 1, "at least 8"},
 	}
 	for _, c := range cases {
 		_, errOut, code := run(t, c.stdin, c.args...)
@@ -157,7 +162,7 @@ func TestNoPasswordWithoutTerminal(t *testing.T) {
 	dir := t.TempDir()
 	pw := writeFile(t, dir, "pw", "a long enough password\n")
 	path := filepath.Join(dir, "v.oxv")
-	if _, errOut, code := run(t, "", makeCmd, "--vault", path, "--name", "a", "--contact", "b", "--contact-vault", filepath.Join(dir, "b.oxv"), "--size", "4KB", "--password-file", pw); code != 0 {
+	if _, errOut, code := run(t, "", "generate", "--vault", path, "--name", "a", "--contact", "b", "--contact-vault", filepath.Join(dir, "b.oxv"), "--size", "4KB", "--password-file", pw); code != 0 {
 		t.Fatal(errOut)
 	}
 	_, errOut, code := run(t, "", "status", "--vault", path)
