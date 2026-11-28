@@ -1,0 +1,32 @@
+# Run by hand (gh workflow run tidy.yml --ref <branch>) to compute go.mod and go.sum on
+# GitHub's machines after adding or updating a dependency. It prints both files to the
+# log, between markers; nothing is committed automatically and no secrets are used.
+name: tidy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tidy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: go mod tidy
+        run: |
+          go mod tidy
+          go mod verify
+          echo "===== go.mod ====="; cat go.mod
+          echo "===== go.sum ====="; cat go.sum
+          echo "===== end ====="
