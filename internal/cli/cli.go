@@ -14,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 
-	"golang.org/x/term"
-
 	"openxor.com/internal/entropy"
 	"openxor.com/internal/words"
 	"openxor.com/message"
@@ -159,7 +157,7 @@ func settings(harder bool) vault.Settings {
 
 // terminal returns stdin as a terminal file, or nil if it is not one.
 func terminal(stdin io.Reader) *os.File {
-	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+	if f, ok := stdin.(*os.File); ok && isTerminal(f) {
 		return f
 	}
 	return nil
@@ -235,10 +233,24 @@ func newSecret(file, what string, stdin io.Reader, stderr io.Writer) ([]byte, er
 	}
 }
 
-func openVault(path, pwFile string, stdin io.Reader, stderr io.Writer) (*vault.Vault, error) {
+// inspect reads a vault's header, as vault.Inspect does, and explains what's
+// wrong in plain words. A vault that another openxor has open is refused
+// here, before any password is asked for.
+func inspect(path string) (vault.Info, error) {
 	info, err := vault.Inspect(path)
+	if err == nil && info.InUse {
+		err = vault.ErrInUse
+	}
 	if err != nil {
-		return nil, explainVault(err, path)
+		return info, explainVault(err, path)
+	}
+	return info, nil
+}
+
+func openVault(path, pwFile string, stdin io.Reader, stderr io.Writer) (*vault.Vault, error) {
+	info, err := inspect(path)
+	if err != nil {
+		return nil, err
 	}
 	if info.Pickup {
 		return nil, fmt.Errorf("%s is still locked with its pickup code, the four words and a number that came with it. If you made it for a contact, don't open it: give it to them. If it's yours, open it first, to choose your own password: openxor open --vault %s", path, path)
@@ -268,6 +280,8 @@ func explainVault(err error, path string) error {
 		return friendly{fmt.Sprintf("%s isn't an openxor vault, or it has been wiped", path), err}
 	case errors.Is(err, vault.ErrPassword):
 		return friendly{fmt.Sprintf("that password doesn't unlock %s. Passwords are case-sensitive, so check Caps Lock and try again", filepath.Base(path)), err}
+	case errors.Is(err, vault.ErrInUse):
+		return friendly{fmt.Sprintf("%s is open in another openxor window. Close that one first, then try again", filepath.Base(path)), err}
 	}
 	return err
 }
@@ -383,60 +397,76 @@ func cmdGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 		return err
 	}
 	s := settings(*harder)
-	mine, err := openOrCreate(*vaultPath, *pwFile, s, stdin, stderr)
+	mine, made, err := openOrCreate(*vaultPath, *pwFile, s, stdin, stderr)
 	if err != nil {
 		return err
 	}
 	defer mine.Close()
-	return makePair(mine, *you, *them, *themPath, size, s, stdout, stderr)
+	return makePair(pairPlan{mine: mine, minePath: *vaultPath, madeMine: made, you: *you, them: *them, themPath: *themPath, size: size, s: s}, stdout, stderr)
 }
 
 // openOrCreate unlocks the vault at path, or creates it, locked with a new
-// password, if there is no file there yet.
-func openOrCreate(path, pwFile string, s vault.Settings, stdin io.Reader, stderr io.Writer) (*vault.Vault, error) {
-	_, err := os.Stat(path)
+// password, if there is no file there yet. made reports that it created it.
+func openOrCreate(path, pwFile string, s vault.Settings, stdin io.Reader, stderr io.Writer) (v *vault.Vault, made bool, err error) {
+	_, err = os.Stat(path)
 	if err == nil {
-		return openVault(path, pwFile, stdin, stderr)
+		v, err = openVault(path, pwFile, stdin, stderr)
+		return v, false, err
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, false, err
 	}
 	pw, err := newSecret(pwFile, "a password for your vault", stdin, stderr)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer clear(pw)
-	return vault.Create(path, pw, s, false)
+	v, err = vault.Create(path, pw, s, false)
+	return v, err == nil, err
 }
 
-// makePair generates a pair of vaults: it creates the contact's vault at
-// themPath, locked with a new pickup code, writes matching pads to it and to
-// mine, and shows the pickup code once.
-func makePair(mine *vault.Vault, you, them, themPath string, size uint64, s vault.Settings, stdout, stderr io.Writer) error {
-	for _, c := range mine.Contacts() {
-		if c.Name == them {
-			return fmt.Errorf("your vault already has a contact called %q; choose a different name for this pair, such as %q", them, them+"-2")
+// pairPlan is a pair of vaults to generate: pads for the contact them are
+// added to the user's own vault, mine, at minePath, and their new vault is
+// created at themPath. madeMine says that this run of openxor created mine.
+type pairPlan struct {
+	mine     *vault.Vault
+	minePath string
+	madeMine bool
+	you      string
+	them     string
+	themPath string
+	size     uint64
+	s        vault.Settings
+}
+
+// makePair generates the pair of vaults p plans: it creates the contact's
+// vault, locked with a new pickup code, writes matching pads to it and to the
+// user's, and shows the pickup code once. If anything fails, it removes every
+// vault file this run created, the user's own included, and its error says
+// what was and wasn't changed.
+func makePair(p pairPlan, stdout, stderr io.Writer) error {
+	for _, c := range p.mine.Contacts() {
+		if c.Name == p.them {
+			return p.undo(nil, false, fmt.Sprintf("your vault already has a contact called %q; choose a different name for this pair, such as %q", p.them, p.them+"-2"), nil)
 		}
 	}
 	code, err := words.PickupCode()
 	if err != nil {
-		return err
+		return p.undo(nil, false, "a pickup code couldn't be made", err)
 	}
-	theirs, err := vault.Create(themPath, []byte(code), s, true)
+	theirs, err := vault.Create(p.themPath, []byte(code), p.s, true)
 	if errors.Is(err, vault.ErrExists) {
-		return fmt.Errorf("%s already exists, and openxor won't overwrite it; choose a different file for your contact's vault", themPath)
+		return p.undo(nil, false, fmt.Sprintf("%s already exists, and openxor won't overwrite it; choose a different file for your contact's vault", p.themPath), nil)
 	}
 	if err != nil {
-		return err
+		return p.undo(nil, false, p.themPath+" couldn't be created", err)
 	}
-	fmt.Fprintf(stderr, "Writing %s of pad in each direction to both vaults…\n", humanSize(size))
-	if err := vault.MakePair(mine, theirs, them, you, size, size, entropy.NewReader(systemRandom), 0); err != nil {
-		theirs.Close()
-		os.Remove(themPath)
-		return err
+	fmt.Fprintf(stderr, "Writing %s of pad in each direction to both vaults…\n", humanSize(p.size))
+	if err := vault.MakePair(p.mine, theirs, p.them, p.you, p.size, p.size, entropy.NewReader(systemRandom), 0); err != nil {
+		return p.undo(theirs, false, "the pads couldn't be written to both vaults", err)
 	}
 	if err := theirs.Close(); err != nil {
-		return err
+		return p.undo(theirs, true, p.themPath+" couldn't be closed after writing", err)
 	}
 
 	fmt.Fprintf(stderr, `✓ Generated a pair of vaults with matching pads, %s in each direction,
@@ -450,9 +480,56 @@ Next:
   3. They run: openxor open --vault %s
 
 Pickup code (shown once):
-`, humanSize(size), filepath.Base(themPath), you, them, themPath, them, filepath.Base(themPath))
+`, humanSize(p.size), filepath.Base(p.themPath), p.you, p.them, p.themPath, p.them, filepath.Base(p.themPath))
 	fmt.Fprintln(stdout, code)
 	return nil
+}
+
+// undo is called when generating the pair fails, for the reason why and the
+// error err, if there is one. It removes every vault file this run created:
+// the contact's, theirs, if it was created, and the user's own if madeMine,
+// closing each first. paired means the pads were already added to the
+// user's vault; if that vault was there before, undo erases them again. The
+// error it returns says what was and wasn't changed.
+func (p pairPlan) undo(theirs *vault.Vault, paired bool, why string, err error) error {
+	msg := why
+	if err != nil {
+		msg += fmt.Sprintf(" (%v)", err)
+	}
+	msg += "."
+	var removed, left []string
+	remove := func(v *vault.Vault, path string) {
+		v.Close()
+		if rerr := os.Remove(path); rerr != nil {
+			left = append(left, fmt.Sprintf(" %s couldn't be removed (%v). It holds no pads that anyone can use, so delete it yourself.", path, rerr))
+			return
+		}
+		removed = append(removed, path)
+	}
+	if theirs != nil {
+		remove(theirs, p.themPath)
+	}
+	if p.madeMine {
+		remove(p.mine, p.minePath)
+	}
+	switch len(removed) {
+	case 1:
+		msg += fmt.Sprintf(" %s, which openxor had just created, was removed again.", removed[0])
+	case 2:
+		msg += fmt.Sprintf(" %s and %s, which openxor had just created, were removed again.", removed[0], removed[1])
+	}
+	msg += strings.Join(left, "")
+	if !p.madeMine {
+		switch {
+		case !paired:
+			msg += fmt.Sprintf(" Your vault %s is as it was.", p.minePath)
+		case p.mine.Forget(p.them) == nil:
+			msg += fmt.Sprintf(" Your vault %s is as it was: the pads just added for %s were erased again.", p.minePath, p.them)
+		default:
+			msg += fmt.Sprintf(" Your vault %s still has pads for %s that nobody else has. Erase them with: openxor forget --vault %s %s", p.minePath, p.them, p.minePath, p.them)
+		}
+	}
+	return friendly{msg, err}
 }
 
 func cmdOpen(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -467,9 +544,9 @@ func cmdOpen(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err := need(map[string]string{"vault": *path}); err != nil {
 		return err
 	}
-	info, err := vault.Inspect(*path)
+	info, err := inspect(*path)
 	if err != nil {
-		return explainVault(err, *path)
+		return err
 	}
 	var v *vault.Vault
 	if info.Pickup {
@@ -564,6 +641,13 @@ func cmdSend(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err := need(map[string]string{"vault": *path, "to": *to}); err != nil {
 		return err
 	}
+	// A file that's already there is refused now, before the password is
+	// asked for. sendPlain checks again, as it creates the file.
+	if *out != "" {
+		if _, err := os.Lstat(*out); err == nil {
+			return outExists(*out)
+		}
+	}
 
 	var p message.Plain
 	if *file != "" {
@@ -586,7 +670,7 @@ func cmdSend(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		if consoleFor(stdin) != nil {
 			fmt.Fprintln(stderr, "Type your message, then press Ctrl-D (Ctrl-Z then Enter on Windows):")
 		}
-		data, err := io.ReadAll(stdin)
+		data, err := readToEnd(stdin)
 		if err != nil {
 			return err
 		}
@@ -628,12 +712,36 @@ type delivery struct {
 	save bool
 }
 
+// outExists explains that the file named with --out is already there.
+func outExists(name string) error {
+	return fmt.Errorf("%s already exists, and openxor won't overwrite it. Nothing was sent, and no pad was used; choose another file name for --out", name)
+}
+
 // sendPlain seals p for the contact to, with the next unused bytes of the pad
 // for sending to them, and writes the message where d says.
 func sendPlain(v *vault.Vault, to string, p message.Plain, d delivery, stdout, stderr io.Writer) error {
 	n, err := message.Need(p)
 	if err != nil {
 		return err
+	}
+	// The file named with --out is created first, so that a name that's
+	// already taken, or a folder openxor can't write to, is found before any
+	// pad is used.
+	var out *os.File
+	if d.out != "" {
+		out, err = os.OpenFile(d.out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			return outExists(d.out)
+		}
+		if err != nil {
+			return fmt.Errorf("%w; nothing was sent, and no pad was used", err)
+		}
+		defer func() {
+			if out != nil {
+				out.Close()
+				os.Remove(d.out)
+			}
+		}()
 	}
 	off, pad, err := v.Take(to, n)
 	if errors.Is(err, vault.ErrPadFull) {
@@ -650,8 +758,24 @@ func sendPlain(v *vault.Vault, to string, p message.Plain, d delivery, stdout, s
 
 	switch {
 	case p.Kind == message.KindFile || d.out != "" || d.save:
+		data := msg
+		if p.Kind == message.KindText {
+			data = []byte(message.Line(msg) + "\n")
+			if d.block {
+				data = []byte(message.Block(msg))
+			}
+		}
 		name := d.out
-		if name == "" {
+		if out != nil {
+			_, err := out.Write(data)
+			if err == nil {
+				err = out.Close()
+			}
+			if err != nil {
+				return err
+			}
+			out = nil
+		} else {
 			// Every contact's pad starts at offset 0, so a message to one
 			// contact can already have this name. Add a number instead of
 			// failing, which would waste the pad just used.
@@ -662,16 +786,9 @@ func sendPlain(v *vault.Vault, to string, p message.Plain, d delivery, stdout, s
 				}
 				name = fmt.Sprintf("msg-%012x-%d.oxr", off, i)
 			}
-		}
-		data := msg
-		if p.Kind == message.KindText {
-			data = []byte(message.Line(msg) + "\n")
-			if d.block {
-				data = []byte(message.Block(msg))
+			if err := writeNew(name, data); err != nil {
+				return err
 			}
-		}
-		if err := writeNew(name, data); err != nil {
-			return err
 		}
 		fmt.Fprintf(stderr, "Saved %s. Send it any way you like; only %s's vault can open it.\n", name, to)
 	case d.block:
@@ -748,7 +865,7 @@ func cmdReceive(args []string, stdin io.Reader, stdout, stderr io.Writer) error 
 		if consoleFor(stdin) != nil {
 			fmt.Fprintln(stderr, "Paste the message, then press Ctrl-D (Ctrl-Z then Enter on Windows):")
 		}
-		data, err = io.ReadAll(stdin)
+		data, err = readToEnd(stdin)
 	}
 	if err != nil {
 		return err

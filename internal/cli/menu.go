@@ -126,9 +126,9 @@ func (m *menu) pickVault() error {
 // or, for a vault still locked with its pickup code, by opening it for the
 // first time as openxor open does.
 func (m *menu) unlock(path string) error {
-	info, err := vault.Inspect(path)
+	info, err := inspect(path)
 	if err != nil {
-		return explainVault(err, path)
+		return err
 	}
 	var v *vault.Vault
 	if info.Pickup {
@@ -238,18 +238,15 @@ func (m *menu) send() error {
 
 	fmt.Fprintln(m.stderr, "Type your message. To finish, press Enter on an empty line.")
 	var lines []string
-	for {
-		line, err := m.c.readLine()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
+	err = m.c.readLines(func(line string) bool {
 		if strings.TrimSpace(line) == "" {
-			break
+			return false
 		}
 		lines = append(lines, line)
+		return true
+	})
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
 	}
 	if len(lines) == 0 {
 		return errors.New("nothing was typed, so nothing was sent")
@@ -307,31 +304,26 @@ path or drag the file into this window instead, then press Enter.`)
 // block, or reads the message file whose path is typed instead.
 func (m *menu) readPasted() ([]byte, error) {
 	var lines []string
-	for {
-		line, err := m.c.readLine()
-		if errors.Is(err, io.EOF) {
-			if len(lines) == 0 {
-				return nil, errQuit
-			}
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
+	var path string
+	err := m.c.readLines(func(line string) bool {
 		t := strings.TrimSpace(line)
-		if t == "" {
-			if len(lines) == 0 {
-				continue
-			}
-			break
-		}
-		if len(lines) == 0 && !strings.HasPrefix(t, message.LinePrefix) && !strings.HasPrefix(t, "-----BEGIN") {
-			return readMessageFile(cleanPath(t))
+		switch {
+		case t == "":
+			return len(lines) == 0 // an empty line ends the message once it has begun
+		case len(lines) == 0 && !strings.HasPrefix(t, message.LinePrefix) && !strings.HasPrefix(t, "-----BEGIN"):
+			path = t
+			return false
 		}
 		lines = append(lines, t)
-		if strings.HasPrefix(t, "-----END") {
-			break
-		}
+		return !strings.HasPrefix(t, "-----END")
+	})
+	switch {
+	case path != "":
+		return readMessageFile(cleanPath(path))
+	case errors.Is(err, io.EOF) && len(lines) == 0:
+		return nil, errQuit
+	case err != nil && !errors.Is(err, io.EOF):
+		return nil, err
 	}
 	return []byte(strings.Join(lines, "\n")), nil
 }
@@ -370,7 +362,7 @@ func (m *menu) generate() error {
 	if err != nil {
 		return err
 	}
-	return makePair(m.v, you, them, themPath, size, m.s, m.stdout, m.stderr)
+	return makePair(pairPlan{mine: m.v, minePath: m.path, you: you, them: them, themPath: themPath, size: size, s: m.s}, m.stdout, m.stderr)
 }
 
 // generateFirst generates a pair of vaults for someone who has no vault yet:
@@ -404,11 +396,11 @@ func (m *menu) generateFirst() error {
 		return err
 	}
 	s := settings(false)
-	mine, err := openOrCreate(minePath, "", s, m.stdin, m.stderr)
+	mine, made, err := openOrCreate(minePath, "", s, m.stdin, m.stderr)
 	if err != nil {
 		return err
 	}
-	if err := makePair(mine, you, them, themPath, size, s, m.stdout, m.stderr); err != nil {
+	if err := makePair(pairPlan{mine: mine, minePath: minePath, madeMine: made, you: you, them: them, themPath: themPath, size: size, s: s}, m.stdout, m.stderr); err != nil {
 		mine.Close()
 		return err
 	}

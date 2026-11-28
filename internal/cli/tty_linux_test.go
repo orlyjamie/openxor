@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,6 +47,64 @@ func typeIn(t *testing.T, typist *os.File, s string) {
 	if _, err := typist.WriteString(s); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// show collects what openxor shows on the terminal, reading it as it comes so
+// that the terminal never fills up, and returns a function that waits until
+// what it has collected contains want.
+func show(typist *os.File) (waitFor func(want string) bool) {
+	var mu sync.Mutex
+	var shown bytes.Buffer
+	go func() {
+		b := make([]byte, 4096)
+		for {
+			n, err := typist.Read(b)
+			mu.Lock()
+			shown.Write(b[:n])
+			mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return func(want string) bool {
+		for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(10 * time.Millisecond) {
+			mu.Lock()
+			found := strings.Contains(shown.String(), want)
+			mu.Unlock()
+			if found {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// waitLineMode waits until the terminal's line mode is switched on or off.
+func waitLineMode(t *testing.T, pts *os.File, on bool) {
+	t.Helper()
+	for start := time.Now(); time.Since(start) < 20*time.Second; time.Sleep(10 * time.Millisecond) {
+		st, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (st.Lflag&unix.ICANON != 0) == on {
+			return
+		}
+	}
+	t.Fatalf("the terminal's line mode wasn't switched on (%v) in time", on)
+}
+
+// finish waits for Run, started in another goroutine, to send its exit code.
+func finish(t *testing.T, done <-chan int) int {
+	t.Helper()
+	select {
+	case code := <-done:
+		return code
+	case <-time.After(60 * time.Second):
+		t.Fatal("openxor didn't finish")
+	}
+	return 0
 }
 
 func terminalState(t *testing.T, f *os.File) term.State {
@@ -163,5 +222,64 @@ func TestRealTerminalWipe(t *testing.T) {
 	}
 	if opens(jamie, jamiePW) {
 		t.Fatal("the vault still opens after the wipe")
+	}
+}
+
+// A message pasted at the terminal as one line is read whole, although it is
+// longer than the 4096 characters that Linux keeps of a line in line mode.
+func TestRealTerminalLongPaste(t *testing.T) {
+	dir := setUpPair(t)
+	t.Chdir(dir)
+	send := func(text string) string {
+		t.Helper()
+		out, errOut, code := run(t, text, "send", "--vault", "jamie.oxv", "--to", "sam", "--password-file", "jamie.pw")
+		line := strings.TrimSpace(out)
+		if code != 0 || len(line) <= 4096 {
+			t.Fatalf("send: code %d, a line of %d characters\n%s", code, len(line), errOut)
+		}
+		return line
+	}
+
+	// openxor receive: paste the line, then press Ctrl-D.
+	text := strings.Repeat("Come with me if you want to live. ", 150)
+	line := send(text)
+	typist, pts := openPTY(t)
+	shown := show(typist)
+	before := terminalState(t, pts)
+	var out, errOut bytes.Buffer
+	done := make(chan int, 1)
+	go func() { done <- Run([]string{"receive", "--vault", "sam.oxv", "--password-file", "sam.pw"}, pts, &out, &errOut) }()
+	waitLineMode(t, pts, false)
+	typeIn(t, typist, line+"\n\x04")
+	if code := finish(t, done); code != 0 || out.String() != text+"\n" {
+		t.Fatalf("receive: code %d\n%s\n%s", code, out.String(), errOut.String())
+	}
+	if terminalState(t, pts) != before {
+		t.Error("the terminal wasn't put back as it was")
+	}
+	if !shown(line) {
+		t.Error("the pasted line wasn't shown on the terminal as it was pasted")
+	}
+
+	// The menu: open sam.oxv (2) with its password, read a message (2),
+	// paste it and an empty line, then quit (5).
+	text = strings.Repeat("I'll be back. ", 400)
+	line = send(text)
+	typist, pts = openPTY(t)
+	show(typist)
+	before = terminalState(t, pts)
+	out.Reset()
+	errOut.Reset()
+	go func() { done <- Run(nil, pts, &out, &errOut) }()
+	typeIn(t, typist, "2\n"+samPW+"\n2\n")
+	waitLineMode(t, pts, false)
+	typeIn(t, typist, line+"\n\n")
+	waitLineMode(t, pts, true)
+	typeIn(t, typist, "5\n")
+	if code := finish(t, done); code != 0 || !strings.Contains(out.String(), "\n"+text+"\n") || !strings.Contains(errOut.String(), "From jamie") {
+		t.Fatalf("menu: code %d\n%s\n%s", code, out.String(), errOut.String())
+	}
+	if terminalState(t, pts) != before {
+		t.Error("the menu didn't put the terminal back as it was")
 	}
 }

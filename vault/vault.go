@@ -115,6 +115,10 @@ var ErrTableFull = errors.New("vault: too many contacts or read ranges for this 
 // ErrSettings is returned for Argon2id settings outside the supported range.
 var ErrSettings = errors.New("vault: Argon2id settings out of range")
 
+// ErrInUse is returned when opening a vault that is already open, in another
+// program or in this one.
+var ErrInUse = errors.New("vault: the vault is already open in another program")
+
 type padInfo struct {
 	ID     []byte
 	Size   uint64
@@ -145,6 +149,9 @@ type ContactInfo struct {
 }
 
 // Vault is an open, unlocked vault file. Its methods are safe for concurrent use.
+// While it is open, it holds a lock on the file, so that a second program,
+// or a second Open in this one, gets ErrInUse instead of using the same pad
+// bytes at the same time.
 type Vault struct {
 	mu     sync.Mutex
 	f      *os.File
@@ -249,10 +256,13 @@ func Create(path string, password []byte, s Settings, pickup bool) (*Vault, erro
 	ok := false
 	defer func() {
 		if !ok {
-			f.Close()
+			closeFile(f)
 			os.Remove(path)
 		}
 	}()
+	if err := lockFile(f, true); err != nil {
+		return nil, err
+	}
 
 	if _, err := io.ReadFull(rand.Reader, v.id[:]); err != nil {
 		return nil, err
@@ -287,7 +297,8 @@ func Create(path string, password []byte, s Settings, pickup bool) (*Vault, erro
 	return v, nil
 }
 
-// Open unlocks the vault at path with password.
+// Open unlocks the vault at path with password. It returns ErrInUse, before
+// trying the password, if the vault is already open.
 func Open(path string, password []byte) (*Vault, error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
@@ -297,9 +308,12 @@ func Open(path string, password []byte) (*Vault, error) {
 	ok := false
 	defer func() {
 		if !ok {
-			f.Close()
+			closeFile(f)
 		}
 	}()
+	if err := lockFile(f, true); err != nil {
+		return nil, err
+	}
 
 	hdr := make([]byte, headerSize)
 	if _, err := f.ReadAt(hdr, 0); err != nil {
@@ -350,10 +364,14 @@ func Open(path string, password []byte) (*Vault, error) {
 type Info struct {
 	Pickup   bool
 	Settings Settings
+
+	// InUse is true if the vault is open, in another program or in this
+	// one, so that Open would return ErrInUse.
+	InUse bool
 }
 
 // Inspect reads a vault's header without unlocking it: whether it is still
-// locked with a pickup code, and its Argon2id settings.
+// locked with a pickup code, its Argon2id settings, and whether it is open.
 func Inspect(path string) (Info, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -373,10 +391,13 @@ func Inspect(path string) (Info, error) {
 	if !s.valid() {
 		return Info{}, ErrFormat
 	}
-	return Info{Pickup: slot[9]&1 == 1, Settings: s}, nil
+	inUse := errors.Is(lockFile(f, false), ErrInUse)
+	unlockFile(f)
+	return Info{Pickup: slot[9]&1 == 1, Settings: s, InUse: inUse}, nil
 }
 
-// Close closes the vault file and clears the vault key from memory.
+// Close closes the vault file, which releases its lock, and clears the vault
+// key from memory.
 func (v *Vault) Close() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -384,9 +405,15 @@ func (v *Vault) Close() error {
 		return nil
 	}
 	clear(v.key)
-	err := v.f.Close()
+	err := closeFile(v.f)
 	v.f = nil
 	return err
+}
+
+// closeFile releases f's lock, then closes it.
+func closeFile(f *os.File) error {
+	unlockFile(f)
+	return f.Close()
 }
 
 // LockedWithPickupCode reports whether the vault is still locked with a pickup
@@ -768,6 +795,11 @@ func (v *Vault) Forget(name string) error {
 // b's owner sends, writes identical copies to both vaults, reads them back to
 // check they match byte for byte, and records the contact as nameOnA in a and
 // nameOnB in b. Sizes must be positive multiples of 16.
+//
+// If MakePair fails, neither vault records the contact, and each file is cut
+// back to where its existing pads end, giving back the space the new pads
+// took. It records the contact in b before a, so that a stays as it was if b,
+// perhaps a new vault on a drive about to be handed over, can't be written.
 func MakePair(a, b *Vault, nameOnA, nameOnB string, aToB, bToA uint64, src io.Reader, flags Flags) error {
 	if a == b {
 		return errors.New("vault: MakePair needs two different vaults")
@@ -819,17 +851,37 @@ func MakePair(a, b *Vault, nameOnA, nameOnB string, aToB, bToA uint64, src io.Re
 	if err == nil {
 		err = same(a, &baOnA, b, &baOnB)
 	}
-	if err != nil {
+	undo := func() {
 		a.end, b.end = aEnd, bEnd
+		a.f.Truncate(aEnd)
+		b.f.Truncate(bEnd)
+	}
+	if err != nil {
+		undo()
 		return err
 	}
 
 	a.table.Contacts = append(a.table.Contacts, contact{Name: nameOnA, ID: cid, Flags: flags, Out: abOnA, In: baOnA})
 	b.table.Contacts = append(b.table.Contacts, contact{Name: nameOnB, ID: cid, Flags: flags, Out: baOnB, In: abOnB})
-	if err := a.saveTable(); err != nil {
-		return err
+	failed := b
+	err = b.saveTable()
+	if err == nil {
+		failed = a
+		err = a.saveTable()
 	}
-	return b.saveTable()
+	if err != nil {
+		// Take the contact out of both again, and save the tables that were
+		// being written once more without it, in case a failed write still
+		// reached the drive.
+		a.table.Contacts = a.table.Contacts[:len(a.table.Contacts)-1]
+		b.table.Contacts = b.table.Contacts[:len(b.table.Contacts)-1]
+		b.saveTable()
+		if failed == a {
+			a.saveTable()
+		}
+		undo()
+	}
+	return err
 }
 
 // fill writes the same random chunks to pad px in x and pad py in y.

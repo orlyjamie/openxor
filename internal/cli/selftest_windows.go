@@ -2,11 +2,7 @@
 
 package cli
 
-import (
-	"unsafe"
-
-	"golang.org/x/sys/windows"
-)
+import "unsafe"
 
 // memoryStatusEx is the Windows API's MEMORYSTATUSEX structure.
 type memoryStatusEx struct {
@@ -21,7 +17,7 @@ type memoryStatusEx struct {
 	availExtendedVirtual uint64
 }
 
-var globalMemoryStatusEx = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
+var globalMemoryStatusEx = kernel32.NewProc("GlobalMemoryStatusEx")
 
 // memory reports how much memory is free for programs to use and how much the
 // computer has, in bytes, from GlobalMemoryStatusEx. A figure it can't find is 0.

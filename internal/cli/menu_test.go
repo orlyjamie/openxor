@@ -44,6 +44,10 @@ func (s *script) readLine() (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
+func (s *script) readLines(more func(line string) bool) error {
+	return eachLine(s.readLine, more)
+}
+
 func (s *script) readHidden() ([]byte, error) {
 	line, err := s.readLine()
 	return []byte(line), err
@@ -321,6 +325,26 @@ func TestMenuGenerateIntoFolder(t *testing.T) {
 	}
 	if _, err := os.Stat("usb.oxv"); err == nil {
 		t.Error("the folder's name was used as a file name next to it")
+	}
+}
+
+func TestMenuGenerateFails(t *testing.T) {
+	t.Chdir(t.TempDir())
+	saved := systemRandom
+	systemRandom = stuck{}
+	defer func() { systemRandom = saved }()
+	// Generate a new pair (1) as in TestMenuNewUser, with randomness that has
+	// broken down. Both new vaults are removed again, and the menu lists the
+	// vaults in the folder again: there are none, so quit is 3.
+	_, errOut, code := runScript(t, newScript("1", "jamie", "sam", "", "", "64KB", jamiePW, jamiePW, "3"))
+	if code != 0 {
+		t.Fatalf("menu: code %d\n%s", code, errOut)
+	}
+	if !strings.Contains(errOut, "failed a health test") || !strings.Contains(errOut, "sam.oxv and jamie.oxv, which openxor had just created, were removed again.") {
+		t.Errorf("the menu should say the pads couldn't be made, and that both vaults were removed:\n%s", errOut)
+	}
+	if found, _ := filepath.Glob("*.oxv"); len(found) != 0 {
+		t.Errorf("vault files were left behind: %v", found)
 	}
 }
 
