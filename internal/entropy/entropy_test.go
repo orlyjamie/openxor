@@ -177,3 +177,125 @@ func TestMakePairStops(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// exactTail returns P(X ≥ k), for X binomial with n trials and success
+// probability p, in high-precision arithmetic.
+func exactTail(n, k int, p *big.Float) *big.Float {
+	const prec = 512
+	one := new(big.Float).SetPrec(prec).SetInt64(1)
+	q := new(big.Float).SetPrec(prec).Sub(one, p)
+	sum := new(big.Float).SetPrec(prec)
+	for i := k; i <= n; i++ {
+		term := new(big.Float).SetPrec(prec).SetInt(new(big.Int).Binomial(int64(n), int64(i)))
+		for range i {
+			term.Mul(term, p)
+		}
+		for range n - i {
+			term.Mul(term, q)
+		}
+		sum.Add(sum, term)
+	}
+	return sum
+}
+
+// TestCutoffsFor checks the cutoffs computed for each assumed min-entropy
+// against exact binomial tails, and against the fixed cutoffs a Reader uses.
+func TestCutoffsFor(t *testing.T) {
+	if RepetitionCutoffFor(MinEntropy) != RepetitionCutoff || ProportionCutoffFor(MinEntropy) != ProportionCutoff {
+		t.Fatalf("for full entropy the cutoffs are %d and %d, want %d and %d",
+			RepetitionCutoffFor(MinEntropy), ProportionCutoffFor(MinEntropy), RepetitionCutoff, ProportionCutoff)
+	}
+	const prec = 512
+	alpha := new(big.Float).SetPrec(prec).SetMantExp(big.NewFloat(1), -64)
+	for _, h := range []float64{0.5, 1, 2, 4, 8} {
+		// p = 2^−h, exactly, for whole numbers and halves.
+		p := new(big.Float).SetPrec(prec).SetMantExp(big.NewFloat(1), -int(h))
+		if h != float64(int(h)) {
+			half := new(big.Float).SetPrec(prec).Sqrt(new(big.Float).SetPrec(prec).SetFloat64(0.5))
+			p.Mul(p, half)
+		}
+		c := ProportionCutoffFor(h)
+		if exactTail(Window-1, c-1, p).Cmp(alpha) > 0 {
+			t.Errorf("h = %v: adaptive proportion cutoff %d allows false alarms more often than 2^-64", h, c)
+		}
+		if exactTail(Window-1, c-2, p).Cmp(alpha) <= 0 {
+			t.Errorf("h = %v: adaptive proportion cutoff %d is not the smallest; %d also works", h, c, c-1)
+		}
+		r := RepetitionCutoffFor(h)
+		if float64(r-1)*h < 64 || float64(r-2)*h >= 64 {
+			t.Errorf("h = %v: repetition count cutoff %d, want 1 + ⌈64 / h⌉", h, r)
+		}
+		t.Logf("h = %v bits per byte: repetition count cutoff %d, adaptive proportion cutoff %d of %d", h, r, c, Window)
+	}
+}
+
+func TestTester(t *testing.T) {
+	for _, h := range []float64{0.5, 2, 4} {
+		tt := NewTester(h)
+		rep, prop := tt.Cutoffs()
+		// A stuck source fails the repetition count test at its cutoff.
+		if err := tt.Check(bytes.Repeat([]byte{0x42}, rep-1)); err != nil {
+			t.Fatalf("h = %v: %d equal bytes should pass: %v", h, rep-1, err)
+		}
+		err := tt.Check([]byte{0x42})
+		if !errors.Is(err, ErrHealth) || !strings.Contains(err.Error(), "times in a row") {
+			t.Fatalf("h = %v: equal byte number %d should fail, got %v", h, rep, err)
+		}
+		if err2 := tt.Check([]byte{1, 2, 3}); err2 != err {
+			t.Fatalf("h = %v: after a failure, Check should keep returning it", h)
+		}
+		// Two values taking turns never repeat, but fail the adaptive
+		// proportion test once the first comes prop times in a window.
+		if prop <= Window/2 {
+			tt = NewTester(h)
+			if err := tt.Check(bytes.Repeat([]byte{0x55, 0xaa}, Window/2)); !errors.Is(err, ErrHealth) || !strings.Contains(err.Error(), "within 512 bytes") {
+				t.Fatalf("h = %v: a source of two values should fail the adaptive proportion test, got %v", h, err)
+			}
+		}
+		// Real randomness passes.
+		tt = NewTester(h)
+		buf := make([]byte, 1<<20)
+		rand.Read(buf)
+		if err := tt.Check(buf); err != nil {
+			t.Fatalf("h = %v: random bytes failed: %v", h, err)
+		}
+	}
+}
+
+func TestEstimates(t *testing.T) {
+	random := make([]byte, 1<<16)
+	rand.Read(random)
+	counter := make([]byte, 1<<16)
+	for i := range counter {
+		counter[i] = byte(i % 10)
+	}
+	halves := make([]byte, 1<<16)
+	for i := range halves {
+		halves[i] = random[i] & 0x0f // 4 bits of randomness per byte
+	}
+	cases := []struct {
+		name     string
+		s        []byte
+		mcv, lag [2]float64 // allowed ranges; the lag prediction estimate is the noisier
+	}{
+		{"random bytes", random, [2]float64{7.3, 8}, [2]float64{5.0, 8}},
+		{"one value", bytes.Repeat([]byte{9}, 1<<12), [2]float64{0, 0}, [2]float64{0, 0.01}},
+		{"ten values in turn", counter, [2]float64{3.2, 3.33}, [2]float64{0, 0.01}},
+		// The lag predictor can do a little worse than chance, so its estimate
+		// can come out a little above the true 4 bits.
+		{"four random bits", halves, [2]float64{3.8, 4}, [2]float64{2.4, 4.2}},
+	}
+	for _, c := range cases {
+		mcv, lag := MostCommonValue(c.s), LagPrediction(c.s)
+		t.Logf("%s: most common value %.3f bits, lag prediction %.3f bits", c.name, mcv, lag)
+		if mcv < c.mcv[0] || mcv > c.mcv[1] {
+			t.Errorf("%s: most common value estimate %.3f, want %.2f to %.2f", c.name, mcv, c.mcv[0], c.mcv[1])
+		}
+		if lag < c.lag[0] || lag > c.lag[1] {
+			t.Errorf("%s: lag prediction estimate %.3f, want %.2f to %.2f", c.name, lag, c.lag[0], c.lag[1])
+		}
+		if e := Estimate(c.s); e != min(mcv, lag) {
+			t.Errorf("%s: Estimate %.3f, want the smaller of the two", c.name, e)
+		}
+	}
+}

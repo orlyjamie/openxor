@@ -374,11 +374,15 @@ func (m *menu) generate() error {
 	if err != nil {
 		return err
 	}
-	size, err := m.askSize()
+	rnd, err := m.randomness()
 	if err != nil {
 		return err
 	}
-	return makePair(pairPlan{mine: m.v, minePath: m.path, you: you, them: them, themPath: themPath, size: size, s: m.s}, m.stdout, m.stderr)
+	size, err := m.askSize(rnd)
+	if err != nil {
+		return err
+	}
+	return makePair(pairPlan{mine: m.v, minePath: m.path, you: you, them: them, themPath: themPath, size: size, s: m.s, rnd: rnd}, m.stdout, m.stderr)
 }
 
 // generateFirst generates a pair of vaults for someone who has no vault yet:
@@ -407,7 +411,11 @@ func (m *menu) generateFirst() error {
 	if filepath.Clean(themPath) == filepath.Clean(minePath) {
 		return errors.New("the two vaults need different file names")
 	}
-	size, err := m.askSize()
+	rnd, err := m.randomness()
+	if err != nil {
+		return err
+	}
+	size, err := m.askSize(rnd)
 	if err != nil {
 		return err
 	}
@@ -416,7 +424,7 @@ func (m *menu) generateFirst() error {
 	if err != nil {
 		return err
 	}
-	if err := makePair(pairPlan{mine: mine, minePath: minePath, madeMine: made, you: you, them: them, themPath: themPath, size: size, s: s}, m.stdout, m.stderr); err != nil {
+	if err := makePair(pairPlan{mine: mine, minePath: minePath, madeMine: made, you: you, them: them, themPath: themPath, size: size, s: s, rnd: rnd}, m.stdout, m.stderr); err != nil {
 		mine.Close()
 		return err
 	}
@@ -461,15 +469,48 @@ func (m *menu) askNewFile(prompt, def string) (string, error) {
 	}
 }
 
-func (m *menu) askSize() (uint64, error) {
-	fmt.Fprintln(m.stderr, "How much pad for each direction? 1GB covers years of text messages, or one\n1 GB file: every byte sent uses one byte of pad. Each vault needs twice this\nmuch space, for the pad each way.")
+// randomness finds the hardware randomness to make pads from, as openxor
+// generate does. If there is none, it asks whether to use the standard
+// randomness alone.
+func (m *menu) randomness() (padRandomness, error) {
+	fmt.Fprintln(m.stderr)
+	rnd, err := findRandomness("", m.stderr)
+	if err != nil || rnd.hasHardware() {
+		return rnd, err
+	}
+	i, err := choose(m.c, m.stderr, "openxor found no hardware randomness here that it can use. Pads made from this\n"+
+		"computer's standard randomness alone aren't P = NP-proof: it stretches a short\n"+
+		"secret seed, and a fast P = NP method could work the seed out from one message\n"+
+		"you send and rebuild the whole pad. To use a USB random number generator, quit\n"+
+		"and run openxor generate with --rng.", []string{
+		"make them anyway, labelled \"standard randomness: not P = NP-proof\"",
+		"go back",
+	})
+	if err != nil {
+		return rnd, err
+	}
+	if i == 1 {
+		return rnd, errBack
+	}
+	return rnd, nil
+}
+
+// askSize asks how much pad to make for each direction, suggesting a size
+// that takes about 10 minutes here, and says how long the size chosen takes.
+func (m *menu) askSize(rnd padRandomness) (uint64, error) {
+	def := defaultSize(rnd.speed)
+	say(m.stderr, fmt.Sprintf("How much pad for each direction? Every byte sent uses one byte of pad. "+
+		"%s takes %s to make here, and covers about %s short messages each way, of up to 100 characters each. "+
+		"Each vault needs twice the size you choose, for the pad each way.",
+		humanSize(def), roughly(rnd.takes(def)), approx(def/shortMessage())))
 	for {
-		typed, err := askDefault(m.c, m.stderr, "Pad size", "1GB")
+		typed, err := askDefault(m.c, m.stderr, "Pad size", sizeText(def))
 		if err != nil {
 			return 0, err
 		}
 		size, err := parseSize(typed)
 		if err == nil {
+			say(m.stderr, fmt.Sprintf("Making %s of pad in each direction takes %s here.", humanSize(size), roughly(rnd.takes(size))))
 			return size, nil
 		}
 		report(err, m.stderr)

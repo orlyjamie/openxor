@@ -796,10 +796,11 @@ func (v *Vault) Forget(name string) error {
 // check they match byte for byte, and records the contact as nameOnA in a and
 // nameOnB in b. Sizes must be positive multiples of 16.
 //
-// If MakePair fails, neither vault records the contact, and each file is cut
-// back to where its existing pads end, giving back the space the new pads
-// took. It records the contact in b before a, so that a stays as it was if b,
-// perhaps a new vault on a drive about to be handed over, can't be written.
+// If anything fails, including reading src, neither vault records the
+// contact, and each file is cut back to the size it had, giving back the
+// space the new pads took. It records the contact in b before a, so that a
+// stays as it was if b, perhaps a new vault on a drive about to be handed
+// over, can't be written.
 func MakePair(a, b *Vault, nameOnA, nameOnB string, aToB, bToA uint64, src io.Reader, flags Flags) error {
 	if a == b {
 		return errors.New("vault: MakePair needs two different vaults")
@@ -827,6 +828,14 @@ func MakePair(a, b *Vault, nameOnA, nameOnB string, aToB, bToA uint64, src io.Re
 	}
 	cid, abID, baID := ids[0:16], ids[16:32], ids[32:48]
 	aEnd, bEnd := a.end, b.end
+	aSize, err := fileSize(a.f)
+	if err != nil {
+		return err
+	}
+	bSize, err := fileSize(b.f)
+	if err != nil {
+		return err
+	}
 	alloc := func(v *Vault, id []byte, size uint64) padInfo {
 		p := padInfo{ID: id, Size: size, Start: v.end}
 		v.end += int64(chunks(size)) * chunkStored
@@ -853,8 +862,20 @@ func MakePair(a, b *Vault, nameOnA, nameOnB string, aToB, bToA uint64, src io.Re
 	}
 	undo := func() {
 		a.end, b.end = aEnd, bEnd
-		a.f.Truncate(aEnd)
-		b.f.Truncate(bEnd)
+		// Nothing refers to the pad chunks written so far. Cut each file back
+		// to its old size, which removes those written past it. (Any written
+		// before it replaced the random bytes left by a contact forgotten
+		// before the vault was opened, at the end of the file, which nothing
+		// refers to either, so those bytes change but the vault doesn't.) If
+		// that fails too, the vault still works: the chunks are never used.
+		for _, v := range []struct {
+			f    *os.File
+			size int64
+		}{{a.f, aSize}, {b.f, bSize}} {
+			if v.f.Truncate(v.size) == nil {
+				v.f.Sync()
+			}
+		}
 	}
 	if err != nil {
 		undo()
@@ -884,12 +905,24 @@ func MakePair(a, b *Vault, nameOnA, nameOnB string, aToB, bToA uint64, src io.Re
 	return err
 }
 
-// fill writes the same random chunks to pad px in x and pad py in y.
+func fileSize(f *os.File) (int64, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return st.Size(), nil
+}
+
+// fill writes the same random chunks to pad px in x and pad py in y. It reads
+// only as many bytes from src as the pad holds: the part of the last chunk
+// past the end of the pad is zeros, and never used.
 func fill(x *Vault, px *padInfo, y *Vault, py *padInfo, src io.Reader) error {
 	chunk := make([]byte, ChunkSize)
 	defer clear(chunk)
 	for i := range chunks(px.Size) {
-		if _, err := io.ReadFull(src, chunk); err != nil {
+		n := min(ChunkSize, px.Size-i*ChunkSize)
+		clear(chunk[n:])
+		if _, err := io.ReadFull(src, chunk[:n]); err != nil {
 			return err
 		}
 		if err := x.writeChunk(px, i, chunk); err != nil {

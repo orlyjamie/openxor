@@ -23,12 +23,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-amd64,   os: ubuntu-24.04 }
-          - { name: linux-arm64,   os: ubuntu-24.04-arm }
-          - { name: windows-amd64, os: windows-2025 }
-          - { name: windows-arm64, os: windows-11-arm }
-          - { name: macos-arm64,   os: macos-15 }
-          - { name: macos-amd64,   os: macos-15-intel }
+          # expect names the processor noise instruction the machine is known
+          # to have, so that its test can't be skipped without anyone noticing.
+          - { name: linux-amd64,   os: ubuntu-24.04,     expect: RDSEED }
+          - { name: linux-arm64,   os: ubuntu-24.04-arm, expect: "" }
+          - { name: windows-amd64, os: windows-2025,     expect: RDSEED }
+          - { name: windows-arm64, os: windows-11-arm,   expect: "" }
+          - { name: macos-arm64,   os: macos-15,         expect: "" }
+          - { name: macos-amd64,   os: macos-15-intel,   expect: RDSEED }
     defaults:
       run:
         shell: bash
@@ -59,7 +61,17 @@ jobs:
         run: go vet ./...
 
       - name: Test
+        env:
+          OPENXOR_EXPECT_INSTRUCTION: ${{ matrix.expect }}
         run: go test -count=1 -v ./...
+
+      # Measures this machine's hardware randomness with nothing else running:
+      # which sources it has, the NIST SP 800-90B estimates of their raw noise,
+      # and how fast each makes pad bytes (lines starting REPORT).
+      - name: Hardware randomness
+        env:
+          OPENXOR_EXPECT_INSTRUCTION: ${{ matrix.expect }}
+        run: go test -count=1 -v -run '^(TestReport|TestInstruction)$' ./internal/hwrand
 
       - name: Build
         run: go build -trimpath -o "openxor-test$(go env GOEXE)" ./cmd/openxor
@@ -145,6 +157,11 @@ jobs:
         run: |
           python3 --version
           python3 -I scripts/check_vectors.py
+
+      # The same, for the Toeplitz extractor that turns hardware noise into pad
+      # bytes (white paper section 5), and its block sizes.
+      - name: Check the extractor's known answers with Python
+        run: python3 -I scripts/check_extractor.py
 
   # `go install openxor.com/...` depends on openxor.com telling Go where the code lives.
   # This checks the live website for every public package, then does a real install of this

@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/argon2"
 
 	"openxor.com/internal/entropy"
+	"openxor.com/internal/hwrand"
 	"openxor.com/internal/vectors"
 	"openxor.com/internal/words"
 	"openxor.com/mac"
@@ -59,11 +60,12 @@ func failf(format string, a ...any) result {
 func cmdSelftest(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := newFlags("selftest", stderr)
 	harder := fs.Bool("harder", false, "time unlocking with the --harder settings instead of the standard ones")
+	device := fs.String("rng", "", "also check the USB random number generator at this path, such as /dev/ttyACM0 or COM3")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return usageError{fmt.Sprintf("selftest doesn't take %q; its only option is --harder", fs.Arg(0))}
+		return usageError{fmt.Sprintf("selftest doesn't take %q; its options are --harder and --rng", fs.Arg(0))}
 	}
 	checks := []struct {
 		name string
@@ -73,6 +75,7 @@ func cmdSelftest(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 		{"Messages", roundTrip},
 		{"Vaults", vaultRoundTrip},
 		{"Randomness", randomness},
+		{"Hardware randomness", func() result { return hardwareRandomness(*device) }},
 		{"Unlocking", func() result { return unlocking(*harder) }},
 	}
 
@@ -368,7 +371,7 @@ func randomness() result {
 		switch {
 		case errors.Is(err, entropy.ErrHealth):
 			return failf("this computer's standard randomness failed a health test, "+
-				"so openxor generate would stop on this computer.\n%v", err)
+				"so openxor generate would stop on this computer.\n%s.", healthDetail(err))
 		case err != nil:
 			return failf("couldn't read this computer's standard randomness: %v", err)
 		}
@@ -377,8 +380,68 @@ func randomness() result {
 		"NIST SP 800-90B (repetition count and adaptive proportion), which also caught a stuck "+
 		"source and a repeating one, as they should.\n"+
 		"These tests catch randomness that has broken down. They can't show that it is "+
-		"unpredictable, so pads made from it are still labelled \"standard randomness: not P = NP-proof\".",
+		"unpredictable, so pads made from it alone are labelled \"standard randomness: not P = NP-proof\"; "+
+		"openxor generate mixes in hardware randomness (the next check) to avoid that.",
 		humanSize(healthBytes))
+}
+
+// hardwareRandomness finds this computer's hardware randomness, and the USB
+// generator at device if it isn't empty, and lists each source, whether it
+// passed the health tests, and its speed.
+func hardwareRandomness(device string) result {
+	var lines []string
+	var passed []*hwrand.Source
+	deviceFailed := false
+	for _, s := range findHardware(device) {
+		if !s.OK() {
+			lines = append(lines, fmt.Sprintf("- %s, %s: can't be used, because %s.", s.Name, s.About, explainSource(s.Err)))
+			deviceFailed = deviceFailed || s.Path != ""
+			continue
+		}
+		passed = append(passed, s)
+		lines = append(lines, fmt.Sprintf("- %s, %s: passed the health tests. Its bytes measured %.1f bits of "+
+			"randomness each, and openxor counts only %g; it makes about %s of random bytes per second.",
+			s.Name, s.About, min(s.MCV, s.Lag), s.Assumed, humanSize(uint64(s.Speed))))
+	}
+	if why := hwrand.NoInstruction(); why != "" {
+		lines = append(lines, "- no processor noise instruction: "+why+".")
+	}
+	list := strings.Join(lines, "\n")
+	switch {
+	case deviceFailed:
+		return failf("the USB random number generator can't be used. Check that it's plugged in and "+
+			"that the path is right.\n%s", list)
+	case len(passed) == 0:
+		return failf("openxor found no hardware randomness here that it can use, so pads made here "+
+			"can't be P = NP-proof: openxor generate makes them only with --standard-randomness, "+
+			"labelled \"standard randomness: not P = NP-proof\". A USB random number generator would "+
+			"fix this; check one with openxor selftest --rng PATH.\n%s", list)
+	}
+	return passf("openxor found %s of hardware randomness, and openxor generate mixes %s with this computer's standard "+
+		"randomness, at about %s per second, so pads made here are P = NP-proof.\n%s",
+		count(len(passed), "source"), pick(len(passed) == 1, "it", "them"), humanSize(uint64(mixSpeed(passed))), list)
+}
+
+// healthDetail says what a health test error says happened, without the
+// error's prefix.
+func healthDetail(err error) string {
+	msg := err.Error()
+	if _, after, ok := strings.Cut(msg, entropy.ErrHealth.Error()+": "); ok {
+		msg = after
+	}
+	msg = strings.TrimSuffix(msg, ".")
+	if msg == "" {
+		return msg
+	}
+	return strings.ToUpper(msg[:1]) + msg[1:]
+}
+
+// pick returns a if cond is true, otherwise b.
+func pick(cond bool, a, b string) string {
+	if cond {
+		return a
+	}
+	return b
 }
 
 // unlocking checks that the computer has the memory that unlocking a vault

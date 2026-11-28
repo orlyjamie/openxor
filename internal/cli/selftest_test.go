@@ -26,9 +26,11 @@ func TestSelftest(t *testing.T) {
 	}
 	got := flat(out)
 	for _, want := range []string{
-		"✓ Known results:", "✓ Messages:", "✓ Vaults:", "✓ Randomness:", "✓ Unlocking:",
+		"✓ Known results:", "✓ Messages:", "✓ Vaults:", "✓ Randomness:", "✓ Hardware randomness:", "✓ Unlocking:",
 		"7 MAC and 4 message examples", "8.0 MB of this computer's standard randomness",
-		"not P = NP-proof", "the standard settings", "All 5 checks passed.",
+		"not P = NP-proof", "openxor found 1 source of hardware randomness",
+		"- test noise, random bytes standing in for hardware: passed the health tests.",
+		"the standard settings", "All 6 checks passed.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("selftest should say %q:\n%s", want, out)
@@ -72,16 +74,17 @@ func TestSelftestFailures(t *testing.T) {
 		{"slow unlocking", func() { slowUnlock = -time.Nanosecond }, "✗ Unlocking: one unlock with the standard settings"},
 		{"not enough free memory", func() { freeMemory = func() (uint64, uint64) { return 1 << 10, 1 << 30 } }, "than this computer has free right now (1.0 KB)"},
 		{"not enough memory in all", func() { freeMemory = func() (uint64, uint64) { return 0, 1 << 10 } }, "more than half of all this computer's memory (1.0 KB)"},
+		{"no hardware randomness", func() { findHardware = noHardware }, "✗ Hardware randomness: openxor found no hardware randomness here that it can use"},
 	}
 	for _, c := range cases {
-		savedRandom, savedSlow, savedMemory := systemRandom, slowUnlock, freeMemory
+		savedRandom, savedSlow, savedMemory, savedHardware := systemRandom, slowUnlock, freeMemory, findHardware
 		c.setup()
 		out, errOut, code := run(t, "", "selftest")
-		systemRandom, slowUnlock, freeMemory = savedRandom, savedSlow, savedMemory
-		if code != 1 || !strings.Contains(flat(out), c.says) || !strings.Contains(errOut, "1 of 5 checks failed") {
+		systemRandom, slowUnlock, freeMemory, findHardware = savedRandom, savedSlow, savedMemory, savedHardware
+		if code != 1 || !strings.Contains(flat(out), c.says) || !strings.Contains(errOut, "1 of 6 checks failed") {
 			t.Errorf("%s: code %d, want 1; the output should say %q\n%s%s", c.name, code, c.says, out, errOut)
 		}
-		if strings.Contains(out, "All 5 checks passed") {
+		if strings.Contains(out, "All 6 checks passed") {
 			t.Errorf("%s: selftest says everything passed:\n%s", c.name, out)
 		}
 	}
