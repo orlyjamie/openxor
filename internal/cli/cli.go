@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/term"
 
+	"openxor.com/internal/entropy"
 	"openxor.com/internal/words"
 	"openxor.com/message"
 	"openxor.com/vault"
@@ -40,6 +41,7 @@ Usage:
   openxor status --vault FILE
   openxor forget --vault FILE [--yes] NAME
   openxor forget --no-preserve [--vault FILE] [--practice]
+  openxor selftest [--harder]
   openxor version
 
 Run openxor on its own, at a terminal, for a menu that asks for each value in
@@ -81,6 +83,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cmdStatus(args[1:], stdin, stdout, stderr)
 	case "forget":
 		err = cmdForget(args[1:], stdin, stdout, stderr)
+	case "selftest":
+		err = cmdSelftest(args[1:], stdin, stdout, stderr)
 	case "version", "-version", "--version":
 		printVersion(stdout)
 		return 0
@@ -427,7 +431,7 @@ func makePair(mine *vault.Vault, you, them, themPath string, size uint64, s vaul
 		return err
 	}
 	fmt.Fprintf(stderr, "Writing %s of pad in each direction to both vaults…\n", humanSize(size))
-	if err := vault.MakePair(mine, theirs, them, you, size, size, rand.Reader, 0); err != nil {
+	if err := vault.MakePair(mine, theirs, them, you, size, size, entropy.NewReader(rand.Reader), 0); err != nil {
 		theirs.Close()
 		os.Remove(themPath)
 		return err

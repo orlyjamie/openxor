@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package entropy
+
+import (
+	"bytes"
+	"crypto/rand"
+	"errors"
+	"io"
+	"math/big"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/iotest"
+
+	"openxor.com/vault"
+)
+
+// readAll reads b through a Reader one byte at a time, and returns how many
+// bytes came out before the first error.
+func readAll(b []byte) (int, error) {
+	got, err := io.ReadAll(NewReader(iotest.OneByteReader(bytes.NewReader(b))))
+	return len(got), err
+}
+
+func TestRandomPasses(t *testing.T) {
+	r := NewReader(rand.Reader)
+	buf := make([]byte, 1<<20)
+	for range 16 {
+		if _, err := io.ReadFull(r, buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRepetition(t *testing.T) {
+	ok := append(bytes.Repeat([]byte{7}, RepetitionCutoff-1), 1, 7, 7)
+	if _, err := readAll(ok); err != nil {
+		t.Fatalf("%d equal bytes in a row should pass: %v", RepetitionCutoff-1, err)
+	}
+	n, err := readAll(bytes.Repeat([]byte{7}, 100))
+	if !errors.Is(err, ErrHealth) || !strings.Contains(err.Error(), "times in a row") {
+		t.Fatalf("a stuck source should fail the repetition count test, got %v", err)
+	}
+	if n != RepetitionCutoff-1 {
+		t.Fatalf("the test should stop at byte %d, but %d bytes came out", RepetitionCutoff, n)
+	}
+}
+
+// window returns one adaptive proportion test window whose first byte, 0,
+// comes times times, never twice in a row.
+func window(times int) []byte {
+	b := make([]byte, Window)
+	for i := range b {
+		b[i] = byte(1 + i%250)
+	}
+	for i := range times {
+		b[10*i] = 0
+	}
+	return b
+}
+
+func TestProportion(t *testing.T) {
+	if _, err := readAll(window(ProportionCutoff - 1)); err != nil {
+		t.Fatalf("a window with its first byte %d times should pass: %v", ProportionCutoff-1, err)
+	}
+	// The count starts again in each window.
+	if _, err := readAll(append(window(ProportionCutoff-1), window(ProportionCutoff-1)...)); err != nil {
+		t.Fatalf("two windows that each pass should pass: %v", err)
+	}
+	n, err := readAll(window(ProportionCutoff))
+	if !errors.Is(err, ErrHealth) || !strings.Contains(err.Error(), "within 512 bytes") {
+		t.Fatalf("a window with its first byte %d times should fail, got %v", ProportionCutoff, err)
+	}
+	if want := 10 * (ProportionCutoff - 1); n != want {
+		t.Fatalf("the test should stop at byte %d, but %d bytes came out", want+1, n)
+	}
+	// A source that switches between two values never repeats a byte, but fails.
+	if _, err := readAll(bytes.Repeat([]byte{0x55, 0xaa}, 1000)); !errors.Is(err, ErrHealth) {
+		t.Fatalf("a source of two values should fail, got %v", err)
+	}
+}
+
+func TestFailsClosed(t *testing.T) {
+	src := io.MultiReader(bytes.NewReader(bytes.Repeat([]byte{9}, 20)), rand.Reader)
+	r := NewReader(src)
+	buf := make([]byte, 20)
+	n, err := r.Read(buf)
+	if n != 0 || !errors.Is(err, ErrHealth) {
+		t.Fatalf("got %d bytes and %v, want 0 and a health test failure", n, err)
+	}
+	if !bytes.Equal(buf, make([]byte, 20)) {
+		t.Fatal("the bytes that failed were left in the buffer")
+	}
+	// Good bytes after a failure are not passed on.
+	for range 3 {
+		if n, err2 := r.Read(buf); n != 0 || err2 != err {
+			t.Fatalf("after a failure: got %d bytes and %v, want 0 and the same error", n, err2)
+		}
+	}
+}
+
+func TestSourceErrors(t *testing.T) {
+	boom := errors.New("boom")
+	if _, err := io.ReadFull(NewReader(iotest.ErrReader(boom)), make([]byte, 10)); !errors.Is(err, boom) || errors.Is(err, ErrHealth) {
+		t.Fatalf("got %v, want the source's error", err)
+	}
+	if _, err := io.ReadFull(NewReader(bytes.NewReader([]byte{1, 2, 3})), make([]byte, 10)); err != io.ErrUnexpectedEOF {
+		t.Fatalf("got %v, want io.ErrUnexpectedEOF", err)
+	}
+}
+
+// TestCutoffs recomputes the cutoffs from the assumed min-entropy and α = 2^−64.
+func TestCutoffs(t *testing.T) {
+	if want := 1 + (64+MinEntropy-1)/MinEntropy; RepetitionCutoff != want {
+		t.Errorf("repetition count cutoff %d, want 1 + ⌈64 / %d⌉ = %d", RepetitionCutoff, MinEntropy, want)
+	}
+
+	// With X the number of the other 511 bytes in a window that match its
+	// first byte, X is binomial with n = 511 and p = 2^−8. tail(k) returns
+	// P(X ≥ k) · 256^511, which is a whole number.
+	const n = Window - 1
+	tail := func(k int) *big.Int {
+		sum := new(big.Int)
+		for i := k; i <= n; i++ {
+			term := new(big.Int).Binomial(n, int64(i))
+			term.Mul(term, new(big.Int).Exp(big.NewInt(255), big.NewInt(int64(n-i)), nil))
+			sum.Add(sum, term)
+		}
+		return sum
+	}
+	// P(X ≥ k) ≤ 2^−64 exactly when tail(k) · 2^64 ≤ 256^511.
+	limit := new(big.Int).Lsh(big.NewInt(1), 8*n)
+	atMostAlpha := func(k int) bool {
+		return new(big.Int).Lsh(tail(k), 64).Cmp(limit) <= 0
+	}
+	// The window's first byte counts once by itself, so a count of C means X = C − 1.
+	if !atMostAlpha(ProportionCutoff - 1) {
+		t.Errorf("adaptive proportion cutoff %d: false alarms are more likely than 2^-64", ProportionCutoff)
+	}
+	if atMostAlpha(ProportionCutoff - 2) {
+		t.Errorf("adaptive proportion cutoff %d: %d would also keep false alarms below 2^-64", ProportionCutoff, ProportionCutoff-1)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// TestMakePairStops checks that making a pair of vaults stops, and records no
+// contact, when the randomness fails a health test.
+func TestMakePairStops(t *testing.T) {
+	dir := t.TempDir()
+	s := vault.Settings{MemoryKiB: 64, Passes: 1, Lanes: 1}
+	a, err := vault.Create(filepath.Join(dir, "jamie.oxv"), []byte("jamie's password"), s, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := vault.Create(filepath.Join(dir, "sam.oxv"), []byte("maple orbit river 42"), s, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	err = vault.MakePair(a, b, "sam", "jamie", 4096, 4096, NewReader(zeros{}), 0)
+	if !errors.Is(err, ErrHealth) {
+		t.Fatalf("MakePair with a stuck source: got %v, want a health test failure", err)
+	}
+	if len(a.Contacts()) != 0 || len(b.Contacts()) != 0 {
+		t.Fatal("a contact was recorded although the randomness failed")
+	}
+	// The same vaults still work with good randomness.
+	if err := vault.MakePair(a, b, "sam", "jamie", 4096, 4096, NewReader(rand.Reader), 0); err != nil {
+		t.Fatal(err)
+	}
+}
