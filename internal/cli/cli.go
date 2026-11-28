@@ -649,7 +649,16 @@ func sendPlain(v *vault.Vault, to string, p message.Plain, d delivery, stdout, s
 	case p.Kind == message.KindFile || d.out != "" || d.save:
 		name := d.out
 		if name == "" {
+			// Every contact's pad starts at offset 0, so a message to one
+			// contact can already have this name. Add a number instead of
+			// failing, which would waste the pad just used.
 			name = fmt.Sprintf("msg-%012x.oxr", off)
+			for i := 2; ; i++ {
+				if _, err := os.Lstat(name); err != nil {
+					break // free, or writeNew will say what's wrong
+				}
+				name = fmt.Sprintf("msg-%012x-%d.oxr", off, i)
+			}
 		}
 		data := msg
 		if p.Kind == message.KindText {

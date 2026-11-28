@@ -399,6 +399,32 @@ func TestHints(t *testing.T) {
 	}
 }
 
+func TestSavedMessageNamesDontClash(t *testing.T) {
+	dir := setUpPair(t)
+	t.Chdir(dir)
+	pw := filepath.Join(dir, "jamie.pw")
+	if _, errOut, code := run(t, "", "generate", "--vault", "jamie.oxv", "--name", "jamie", "--contact", "alex", "--contact-vault", "alex.oxv", "--size", "16KB", "--password-file", pw); code != 0 {
+		t.Fatalf("generate: %s", errOut)
+	}
+	// The first message to each contact starts at the same place in its pad,
+	// so the second file saved gets a number added instead of failing.
+	doc := writeFile(t, dir, "note.txt", "hello")
+	for _, to := range []string{"sam", "alex"} {
+		if _, errOut, code := run(t, "", "send", "--vault", "jamie.oxv", "--to", to, "--file", doc, "--password-file", pw); code != 0 {
+			t.Fatalf("send to %s: code %d\n%s", to, code, errOut)
+		}
+	}
+	if _, err := os.Stat("msg-000000000000-2.oxr"); err != nil {
+		t.Errorf("the second message wasn't saved under a new name: %v", err)
+	}
+	if err := os.Mkdir("got", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := run(t, "", "receive", "--vault", "sam.oxv", "--in", "msg-000000000000.oxr", "--out-dir", "got", "--password-file", filepath.Join(dir, "sam.pw")); code != 0 {
+		t.Errorf("Sam can't read the first message: %s", errOut)
+	}
+}
+
 func TestCleanPath(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
