@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-openxor is an open-source command-line toolkit and Go library for information-theoretically secure cryptography. It implements one-time pad encryption with one-time message authentication for messages and files, and threshold secret sharing for storage. None of these rely on a computational hardness assumption, so their security is unaffected by quantum computers, new cryptanalysis or a proof that P = NP.
+openxor is an open-source command-line toolkit and Go library for information-theoretically secure cryptography. It implements one-time pad encryption with one-time message authentication for messages and files, and threshold secret sharing for storage. None of these rely on a computational hardness assumption. Their security is proven mathematically rather than assumed, so it holds against quantum computers, new cryptanalysis or a proof that P = NP, provided the pads are truly random, never reused and kept secret.
 
 The trade-off is key distribution. Before two parties can communicate, the pad has to travel physically on a removable drive: handed over in person, or posted or couriered in a tamper-evident bag. After that, only the scrambled messages and files travel over the network; the pad itself never does. Every byte sent uses up one byte of the pad, so a new drive has to be handed over or posted when it runs out.
 
