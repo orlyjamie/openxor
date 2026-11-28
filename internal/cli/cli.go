@@ -238,7 +238,7 @@ func openVault(path, pwFile string, stdin io.Reader, stderr io.Writer) (*vault.V
 		return nil, explainVault(err, path)
 	}
 	if info.Pickup {
-		return nil, fmt.Errorf("%s is still locked with its pickup code, the four words and a number that came with it. Open it first, to choose your own password: openxor open --vault %s", path, path)
+		return nil, fmt.Errorf("%s is still locked with its pickup code, the four words and a number that came with it. If you made it for a contact, don't open it: give it to them. If it's yours, open it first, to choose your own password: openxor open --vault %s", path, path)
 	}
 	pw, err := readSecret(pwFile, "Password for "+filepath.Base(path)+": ", stdin, stderr)
 	if err != nil {
@@ -259,6 +259,9 @@ func explainVault(err error, path string) error {
 	case errors.Is(err, os.ErrNotExist):
 		return friendly{fmt.Sprintf("there's no file at %s. Check the name and the folder; vault files end in .oxv. To make a new pair of vaults, run openxor on its own, or openxor generate", path), err}
 	case errors.Is(err, vault.ErrFormat):
+		if st, serr := os.Stat(path); serr == nil && st.IsDir() {
+			return friendly{fmt.Sprintf("%s is a folder, not a vault. Give the vault file inside it instead; vault files end in .oxv", path), err}
+		}
 		return friendly{fmt.Sprintf("%s isn't an openxor vault, or it has been wiped", path), err}
 	case errors.Is(err, vault.ErrPassword):
 		return friendly{fmt.Sprintf("that password doesn't unlock %s. Passwords are case-sensitive, so check Caps Lock and try again", filepath.Base(path)), err}
@@ -274,7 +277,7 @@ func pickupHelp(typed, path string, err error) error {
 		what = "that doesn't look like a pickup code, and it doesn't open " + filepath.Base(path)
 	}
 	return friendly{what + `.
-  A pickup code is four words and a number, such as "maple orbit river 42".
+  A pickup code is four words and a number, such as "maple orbit river stone 42".
   Whoever made this vault was shown it once, and should have given it to you
   separately from the vault: out loud or in a phone call. Capitals and extra
   spaces don't matter. If you don't have it, ask them; nobody can recover it.`, err}

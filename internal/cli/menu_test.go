@@ -358,10 +358,23 @@ func TestHints(t *testing.T) {
 	if !opens(sam, pickup) {
 		t.Fatal("a wrong pickup code changed the vault")
 	}
+	// The example in the explanation must itself look like a pickup code.
+	_, errOut, _ := run(t, "", "open", "--vault", sam, "--password-file", wrong, "--arrived", "post")
+	_, example, _ := strings.Cut(errOut, `such as "`)
+	if example, _, _ = strings.Cut(example, `"`); !looksLikePickupCode(example) {
+		t.Errorf("the example pickup code %q isn't four words and a number", example)
+	}
+	// Using a vault still locked with its pickup code warns its maker not to open it.
+	if _, errOut, code := run(t, "hello", "send", "--vault", sam, "--to", "jamie"); code != 1 || !strings.Contains(errOut, "If you made it for a contact, don't open it") {
+		t.Errorf("vault still locked with its pickup code: code %d\n%s", code, errOut)
+	}
 
-	// A missing vault, a wrong password, and a contact that already exists.
+	// A missing vault, a folder, a wrong password, and a contact that already exists.
 	if _, errOut, code := run(t, "", "status", "--vault", filepath.Join(dir, "nobody.oxv"), "--password-file", pw); code != 1 || !strings.Contains(errOut, "there's no file at") {
 		t.Errorf("missing vault: code %d\n%s", code, errOut)
+	}
+	if _, errOut, code := run(t, "", "status", "--vault", dir, "--password-file", pw); code != 1 || !strings.Contains(errOut, "is a folder, not a vault") || strings.Contains(errOut, "wiped") {
+		t.Errorf("a folder: code %d\n%s", code, errOut)
 	}
 	badPW := writeFile(t, dir, "bad.pw", "not the password\n")
 	if _, errOut, code := run(t, "", "status", "--vault", jamie, "--password-file", badPW); code != 1 || !strings.Contains(errOut, "Caps Lock") {
