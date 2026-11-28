@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -167,6 +168,38 @@ func TestWipeRefusals(t *testing.T) {
 		if _, errOut, code := runScript(t, s, args...); code == 0 || s.ticks != 0 {
 			t.Errorf("%v: code %d, %d countdown ticks\n%s", args, code, s.ticks, errOut)
 		}
+	}
+	if !opens(jamie, jamiePW) {
+		t.Fatal("a refused wipe changed the vault")
+	}
+}
+
+func TestWipeReadOnly(t *testing.T) {
+	dir := setUpPair(t)
+	jamie := filepath.Join(dir, "jamie.oxv")
+	fixedWords(t)
+	if err := os.Chmod(jamie, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(jamie, 0o600) })
+	if f, err := os.OpenFile(jamie, os.O_RDWR, 0); err == nil {
+		f.Close()
+		t.Skip("this user can write to read-only files")
+	}
+	// A vault that can't be written to is refused before the words and the
+	// countdown, in a practice run too, so practising shows the problem.
+	for _, args := range [][]string{
+		{"forget", "--no-preserve", "--practice", "--vault", jamie},
+		{"forget", "--no-preserve", "--vault", jamie},
+	} {
+		s := newScript(testWords)
+		_, errOut, code := runScript(t, s, args...)
+		if code != 1 || !strings.Contains(errOut, "can't write to") || !strings.Contains(errOut, "nothing was deleted") || strings.Contains(errOut, "type these three words") || s.ticks != 0 {
+			t.Errorf("%v: code %d, %d countdown ticks\n%s", args, code, s.ticks, errOut)
+		}
+	}
+	if err := os.Chmod(jamie, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if !opens(jamie, jamiePW) {
 		t.Fatal("a refused wipe changed the vault")

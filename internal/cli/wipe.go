@@ -37,8 +37,8 @@ const wiped = `✓ Wiped %s. Both locked copies of the key that unlocks it were 
 
 const practiceDone = `This is where a real wipe would overwrite the key that unlocks %s.
 
-PRACTICE FINISHED: nothing was deleted. %s is unchanged and still opens with
-your password. To wipe it for real, run the same command without --practice.
+PRACTICE FINISHED: nothing was deleted. %s is unchanged and still opens just
+as before. To wipe it for real, run the same command without --practice.
 `
 
 const wipeLimits = `
@@ -82,6 +82,13 @@ func wipe(path string, practice bool, stdin io.Reader, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The wipe writes to the file, so find out now, before the words and the
+	// countdown, if it can't: a practice run then shows the problem too.
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("openxor can't write to %s (%v), so it can't wipe it, and nothing was deleted. Check that the drive and the file aren't read-only", path, err)
+	}
+	f.Close()
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
