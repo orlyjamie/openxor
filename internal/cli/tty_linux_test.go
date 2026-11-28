@@ -248,7 +248,9 @@ func TestRealTerminalLongPaste(t *testing.T) {
 	before := terminalState(t, pts)
 	var out, errOut bytes.Buffer
 	done := make(chan int, 1)
-	go func() { done <- Run([]string{"receive", "--vault", "sam.oxv", "--password-file", "sam.pw"}, pts, &out, &errOut) }()
+	go func() {
+		done <- Run([]string{"receive", "--vault", "sam.oxv", "--password-file", "sam.pw"}, pts, &out, &errOut)
+	}()
 	waitLineMode(t, pts, false)
 	typeIn(t, typist, line+"\n\x04")
 	if code := finish(t, done); code != 0 || out.String() != text+"\n" {
