@@ -6,7 +6,7 @@ The trade-off is key distribution. Before two parties can communicate, the pad h
 
 > **openxor is experimental and has not been independently audited.** It is not a replacement for TLS, Signal or PGP in everyday use. The command-line tool is still being written: this repository currently holds the design, the website and a placeholder Go module with its test pipeline.
 
-**Website:** [openxor.pages.dev](https://openxor.pages.dev) · [How it works, in diagrams](https://openxor.pages.dev/how) · [Walkthrough](https://openxor.pages.dev/walkthrough)
+**Website:** [openxor.com](https://openxor.com) · [How it works, in diagrams](https://openxor.com/how) · [Walkthrough](https://openxor.com/walkthrough)
 
 ## Planned features
 
@@ -47,7 +47,7 @@ openxor creates a pad, a big file of random bytes, and saves an identical copy o
 4. **Read.** Your contact pastes the scrambled text into openxor, which unscrambles it with the same bytes from their drive, then erases them there too. No copy of those bytes exists any more, so that text can never be unscrambled again.
 5. **Renew.** When the pad runs low, make new drives and hand over or post one again. openxor tells you how much is left.
 
-The website's [how it works](https://openxor.pages.dev/how) page shows each step in diagrams, including several contacts on one drive and what happens if a drive is stolen.
+The website's [how it works](https://openxor.com/how) page shows each step in diagrams, including several contacts on one drive and what happens if a drive is stolen.
 
 ## Planned commands
 
