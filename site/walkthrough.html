@@ -279,12 +279,13 @@ function makeApi(tk, mode){
         const f = k / steps;
         els.forEach((el, i) => {
           const r = rows[i], p = Math.min(1, f * (i ? 0.985 : 1) + (k === steps ? 1 : 0));
-          const narrow = matchMedia("(max-width: 640px)").matches, BAR = narrow ? 10 : 26;
+          const narrow = matchMedia("(max-width: 640px)").matches, BAR = narrow ? 8 : 26;
           const filled = Math.round(p * BAR);
           el.innerHTML = "";
-          span(el, "  " + r.label.padEnd(narrow ? 13 : 15), "");
+          span(el, "  " + r.label.padEnd(narrow ? 14 : 15), "");
           span(el, "█".repeat(filled), "acc"); span(el, "░".repeat(BAR - filled), "dim");
-          span(el, " " + String(Math.round(p * 100)).padStart(3) + "%  " + (p * r.total).toFixed(1) + " / " + r.total.toFixed(1) + " " + r.unit + (p < 1 ? (narrow ? "" : "  " + r.rate) : "  ✓"), p < 1 ? "" : "ok");
+          const pct = " " + String(Math.round(p * 100)).padStart(3) + "%";
+          span(el, narrow ? pct + (p < 1 ? "" : " ✓") : pct + "  " + (p * r.total).toFixed(1) + " / " + r.total.toFixed(1) + " " + r.unit + (p < 1 ? "  " + r.rate : "  ✓"), p < 1 ? "" : "ok");
         });
         placeCursor(els[els.length - 1]); scrollTerm();
         await sleep(60);
@@ -349,9 +350,10 @@ const STEPS = [
       await a.ask("Choose a password for your drive: ", "correct-horse-7", { mask: true });
       await a.ask("Type it again:                    ", "correct-horse-7", { mask: true });
       await a.lines(["", "Checking this computer's hardware randomness…", ["✓ timing jitter: passed the health tests, about 45 KB of random bytes a second", "ok"],
-        "openxor mixes it with this computer's standard randomness, so the pads are P = NP-proof,",
-        "as long as the hardware noise is as unpredictable as openxor assumes.",
-        "Pad size (automatic): 13 MB each way, about 94,000 short messages. Making both takes about 10 minutes here.",
+        "openxor mixes it with this computer's standard randomness. The pads are",
+        "P = NP-proof, as long as the hardware noise is as unpredictable as assumed.",
+        "Pad size (automatic): 13 MB each way, about 94,000 short messages each way.",
+        "Each drive holds both, 26 MB. Making them takes about 10 minutes here.",
         ["Writing the same random pads to both drives…", "hl"]]);
       await a.progress([{ label: "jamie's drive", total: 26.0, unit: "MB", rate: "45 KB/s" }, { label: "sam's drive", total: 26.0, unit: "MB", rate: "45 KB/s" }], 4200);
       await a.lines([["✓ Both drives match, byte for byte", "ok"], ["✓ openxor for macOS, Windows and Linux copied to sam's drive", "ok"], "",
