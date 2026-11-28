@@ -39,6 +39,7 @@ Usage:
   openxor forget --vault FILE [--yes] NAME
   openxor forget --no-preserve [--vault FILE] [--practice]
   openxor scramble [FILE or FOLDER] [--shards N --required K] [--out DIR]
+                   [--rng PATH] [--standard-randomness]
   openxor unscramble SHARD... [--out DIR]
   openxor selftest [--harder] [--rng PATH]
   openxor version
@@ -65,7 +66,8 @@ to go through every step without deleting anything.
 
 scramble turns a file, a folder or a typed secret into shards to keep in
 different places, and unscramble rebuilds it from enough of them. Neither
-needs a vault.
+needs a vault. scramble makes the shards from hardware randomness, as generate
+makes pads, and the same --rng and --standard-randomness work for it.
 
 openxor is experimental and has not been independently audited.
 More: https://openxor.com
@@ -504,7 +506,7 @@ func makePair(p pairPlan, stdout, stderr io.Writer) error {
 		return p.padsFailed(theirs, err)
 	}
 	fmt.Fprintf(stderr, "Writing %s of pad in each direction to both vaults…\n", humanSize(p.size))
-	prog := startProgress(stderr, 2*p.size)
+	prog := startProgress(stderr, 2*p.size, "pad")
 	err = vault.MakePair(p.mine, theirs, p.them, p.you, p.size, p.size, prog.reader(src), flags)
 	prog.finish(err == nil)
 	stop()

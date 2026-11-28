@@ -168,6 +168,11 @@ jobs:
       - name: Check the extractor's known answers with Python
         run: python3 -I scripts/check_extractor.py
 
+      # The same, for the shard format (white paper section 10 and appendix A.4):
+      # every byte of every shard file, and a rebuild from every combination of shards.
+      - name: Check the shard test vectors with Python
+        run: python3 -I scripts/check_shard_vectors.py
+
   # `go install openxor.com/...` depends on openxor.com telling Go where the code lives.
   # This checks the live website for every public package, then does a real install of this
   # exact commit through openxor.com. While the repo is private, Go fetches it directly from

@@ -47,11 +47,29 @@ func (r padRandomness) hasHardware() bool {
 }
 
 // findRandomness looks for hardware randomness, says what it found, and
+// returns the sources that passed, with the speed they make pad bytes at
+// together. If device isn't empty, that USB generator must pass too.
+func findRandomness(device string, stderr io.Writer) (padRandomness, error) {
+	sources, err := checkHardware(device, stderr)
+	if err != nil {
+		return padRandomness{}, err
+	}
+	r := padRandomness{sources: sources, speed: standardSpeed}
+	if r.hasHardware() {
+		r.speed = mixSpeed(r.sources)
+		say(stderr, fmt.Sprintf("openxor mixes %s with this computer's standard randomness, at about %s per second, "+
+			"so the pads are P = NP-proof, as long as the hardware noise is as unpredictable as openxor assumes.",
+			pick(len(r.sources) == 1, "it", "them"), humanSize(uint64(r.speed))))
+	}
+	return r, nil
+}
+
+// checkHardware looks for hardware randomness, says what it found, and
 // returns the sources that passed. If device isn't empty, that USB generator
 // must pass too.
-func findRandomness(device string, stderr io.Writer) (padRandomness, error) {
+func checkHardware(device string, stderr io.Writer) ([]*hwrand.Source, error) {
 	fmt.Fprintln(stderr, "Checking this computer's hardware randomness…")
-	var r padRandomness
+	var passed []*hwrand.Source
 	for _, s := range findHardware(device) {
 		for i, line := range wrap(describeSource(s), 76) {
 			if i == 0 {
@@ -61,20 +79,13 @@ func findRandomness(device string, stderr io.Writer) (padRandomness, error) {
 			}
 		}
 		if s.OK() {
-			r.sources = append(r.sources, s)
+			passed = append(passed, s)
 		} else if s.Path != "" {
-			return r, friendly{fmt.Sprintf("%s can't be used, so openxor stopped before making anything. "+
+			return nil, friendly{fmt.Sprintf("%s can't be used, so openxor stopped before making anything. "+
 				"Check that it's plugged in and that the path is right, or leave out --rng", s.Name), s.Err}
 		}
 	}
-	r.speed = standardSpeed
-	if r.hasHardware() {
-		r.speed = mixSpeed(r.sources)
-		say(stderr, fmt.Sprintf("openxor mixes %s with this computer's standard randomness, at about %s per second, "+
-			"so the pads are P = NP-proof, as long as the hardware noise is as unpredictable as openxor assumes.",
-			pick(len(r.sources) == 1, "it", "them"), humanSize(uint64(r.speed))))
-	}
-	return r, nil
+	return passed, nil
 }
 
 // mixSpeed measures how fast openxor makes pad bytes from sources mixed with
@@ -194,7 +205,12 @@ func sizeText(n uint64) string {
 
 // takes estimates how long making both pads of size bytes takes.
 func (r padRandomness) takes(size uint64) time.Duration {
-	return time.Duration(float64(2*size) / max(r.speed, 1) * float64(time.Second))
+	return r.makes(2 * size)
+}
+
+// makes estimates how long making n random bytes takes.
+func (r padRandomness) makes(n uint64) time.Duration {
+	return time.Duration(float64(n) / max(r.speed, 1) * float64(time.Second))
 }
 
 // planSize returns the pad size for each direction: size if it was given,
@@ -301,16 +317,24 @@ func (r padRandomness) start() (io.Reader, vault.Flags, func(), error) {
 	return hwrand.Mix(readers...), flags, stop, nil
 }
 
-// words says where a pair of vaults' randomness came from.
+// words says where a pair of vaults' randomness came from, on lines that
+// follow two spaces.
 func (r padRandomness) words() string {
+	return strings.Join(wrap(r.about("pads"), 76), "\n  ")
+}
+
+// about says where the randomness of what openxor made came from: "pads" or
+// "shards".
+func (r padRandomness) about(what string) string {
 	if !r.hasHardware() {
-		return "Randomness: this computer's standard generator only, so these pads are labelled\n  \"standard randomness: not P = NP-proof\"."
+		return fmt.Sprintf("Randomness: this computer's standard generator only, so these %s are labelled "+
+			"\"standard randomness: not P = NP-proof\".", what)
 	}
 	names := make([]string, len(r.sources))
 	for i, s := range r.sources {
 		names[i] = s.Name
 	}
-	return fmt.Sprintf("Randomness: %s, mixed with this computer's standard generator, so\n  these pads are P = NP-proof.", joinAnd(names))
+	return fmt.Sprintf("Randomness: %s, mixed with this computer's standard generator, so these %s are P = NP-proof.", joinAnd(names), what)
 }
 
 // joinAnd joins names as a person would list them: "a", "a and b", "a, b and c".
@@ -351,12 +375,13 @@ func (p pairPlan) padsFailed(theirs *vault.Vault, err error) error {
 	return p.undo(theirs, false, "stopped before the pads were finished", err)
 }
 
-// progress shows how much pad has been made, how fast, and how long is left.
-// On a terminal it keeps one line up to date; otherwise it writes a line every
-// 30 seconds.
+// progress shows how much pad, or other randomness, has been made, how fast,
+// and how long is left. On a terminal it keeps one line up to date; otherwise
+// it writes a line every 30 seconds.
 type progress struct {
 	w     io.Writer
 	total uint64
+	what  string
 	live  bool
 	start time.Time
 	done  atomic.Uint64
@@ -364,8 +389,10 @@ type progress struct {
 	wg    sync.WaitGroup
 }
 
-func startProgress(w io.Writer, total uint64) *progress {
-	p := &progress{w: w, total: total, live: writesToTerminal(w), start: time.Now(), quit: make(chan struct{})}
+// startProgress starts showing how much of total bytes of what, such as
+// "pad", has been made.
+func startProgress(w io.Writer, total uint64, what string) *progress {
+	p := &progress{w: w, total: total, what: what, live: writesToTerminal(w), start: time.Now(), quit: make(chan struct{})}
 	every := 30 * time.Second
 	if p.live {
 		every = time.Second
@@ -418,7 +445,7 @@ func (pr progressReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// finish stops the display and, if making the pads worked, says how long it took.
+// finish stops the display and, if making the randomness worked, says how long it took.
 func (p *progress) finish(ok bool) {
 	close(p.quit)
 	p.wg.Wait()
@@ -427,7 +454,7 @@ func (p *progress) finish(ok bool) {
 	}
 	if ok {
 		d := time.Since(p.start)
-		fmt.Fprintf(p.w, "✓ Made %s of pad in %s, %s per second.\n", humanSize(p.total), took(d), humanSize(uint64(float64(p.total)/d.Seconds())))
+		fmt.Fprintf(p.w, "✓ Made %s of %s in %s, %s per second.\n", humanSize(p.total), p.what, took(d), humanSize(uint64(float64(p.total)/d.Seconds())))
 	}
 }
 

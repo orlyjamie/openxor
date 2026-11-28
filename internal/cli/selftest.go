@@ -371,7 +371,7 @@ func randomness() result {
 		switch {
 		case errors.Is(err, entropy.ErrHealth):
 			return failf("this computer's standard randomness failed a health test, "+
-				"so openxor generate would stop on this computer.\n%s.", healthDetail(err))
+				"so openxor generate and openxor scramble would stop on this computer.\n%s.", healthDetail(err))
 		case err != nil:
 			return failf("couldn't read this computer's standard randomness: %v", err)
 		}
@@ -380,8 +380,8 @@ func randomness() result {
 		"NIST SP 800-90B (repetition count and adaptive proportion), which also caught a stuck "+
 		"source and a repeating one, as they should.\n"+
 		"These tests catch randomness that has broken down. They can't show that it is "+
-		"unpredictable, so pads made from it alone are labelled \"standard randomness: not P = NP-proof\"; "+
-		"openxor generate mixes in hardware randomness (the next check) to avoid that.",
+		"unpredictable, so pads and shards made from it alone are labelled \"standard randomness: not P = NP-proof\"; "+
+		"openxor generate and openxor scramble mix in hardware randomness (the next check) to avoid that.",
 		humanSize(healthBytes))
 }
 
@@ -412,13 +412,13 @@ func hardwareRandomness(device string) result {
 		return failf("the USB random number generator can't be used. Check that it's plugged in and "+
 			"that the path is right.\n%s", list)
 	case len(passed) == 0:
-		return failf("openxor found no hardware randomness here that it can use, so pads made here "+
-			"can't be P = NP-proof: openxor generate makes them only with --standard-randomness, "+
+		return failf("openxor found no hardware randomness here that it can use, so pads and shards made here "+
+			"can't be P = NP-proof: openxor generate and openxor scramble make them only with --standard-randomness, "+
 			"labelled \"standard randomness: not P = NP-proof\". A USB random number generator would "+
 			"fix this; check one with openxor selftest --rng PATH.\n%s", list)
 	}
-	return passf("openxor found %s of hardware randomness, and openxor generate mixes %s with this computer's standard "+
-		"randomness, at about %s per second, so pads made here are P = NP-proof.\n%s",
+	return passf("openxor found %s of hardware randomness, and openxor generate and openxor scramble mix %s with this "+
+		"computer's standard randomness, at about %s per second, so pads and shards made here are P = NP-proof.\n%s",
 		count(len(passed), "source"), pick(len(passed) == 1, "it", "them"), humanSize(uint64(mixSpeed(passed))), list)
 }
 

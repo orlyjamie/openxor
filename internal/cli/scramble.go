@@ -11,9 +11,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -23,15 +26,23 @@ import (
 )
 
 const scrambleHelp = `Usage: openxor scramble [FILE or FOLDER] [--shards N --required K] [--out DIR]
+                        [--rng PATH] [--standard-randomness]
 
 Turns a file or a folder into shards to keep in different places: two by
 default, and both are needed to rebuild it. With --shards and --required, any K
 of the N shards rebuild it, and fewer show nothing about it. With no file or
 folder, openxor asks you to type a secret, without showing it.
 
-openxor never deletes the original and never overwrites a file. Until it can
-use hardware randomness, it makes shards with this computer's standard
-randomness, so they are not yet P = NP-proof.
+The shards are made from hardware randomness, as openxor generate makes pads,
+so they are P = NP-proof. Each byte in a shard needs K - 1 random bytes, one
+by default. A typed secret or a small file takes a moment; for a big file,
+openxor says how long it will take before it starts. A USB random number
+generator can be added with --rng. If openxor finds no hardware randomness,
+it makes nothing unless you add --standard-randomness; those shards are
+labelled "standard randomness: not P = NP-proof".
+
+openxor never deletes the original and never overwrites a file. If anything
+stops it before it has finished, including Ctrl-C, it saves no shards.
 
 `
 
@@ -53,6 +64,8 @@ func cmdScramble(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 	total := flags.Int("shards", 2, "how many shards to make, from 2 to 255")
 	required := flags.Int("required", 0, "how many of the shards it takes to rebuild it; needed with --shards")
 	outDir := flags.String("out", ".", "the folder to save the shards in")
+	device := flags.String("rng", "", "also use the USB random number generator at this path, such as /dev/ttyACM0, /dev/cu.usbmodem1101 or COM3")
+	standard := flags.Bool("standard-randomness", false, "if no hardware randomness is found, make the shards from this computer's standard randomness alone, labelled not P = NP-proof")
 	flags.Usage = func() {
 		fmt.Fprint(stderr, scrambleHelp)
 		flags.PrintDefaults()
@@ -75,50 +88,98 @@ func cmdScramble(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 	if len(paths) == 1 {
 		path = paths[0]
 	}
-	return scrambleTo(path, k, n, *outDir, stdin, stdout, stderr)
+	return scrambleJob{path: path, k: k, n: n, outDir: *outDir, device: *device, standard: *standard}.run(stdin, stdout, stderr)
 }
 
-// scrambleTo scrambles the file or folder at path into n shards, any k of
-// which rebuild it, and saves them in outDir. With no path, it asks for a
-// secret at the terminal instead. openxor scramble and the menu both use it.
-func scrambleTo(path string, k, n int, outDir string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if err := existingFolder(outDir); err != nil {
+// quickBytes is the most randomness scramble makes without timing the
+// hardware sources first, which takes about a second. Even the slowest
+// computer openxor is tested on makes this much in a few seconds, so a typed
+// secret or a small file needs no estimate.
+const quickBytes = 16 << 10
+
+// fewSeconds is how long making the randomness may take before scramble says
+// how long it will take, and shows its progress.
+const fewSeconds = 5 * time.Second
+
+// longScramble is how long making the randomness may take before the menu
+// asks whether to wait for it.
+const longScramble = 10 * time.Minute
+
+// errInterrupted means the person pressed Ctrl-C, or closed the window.
+var errInterrupted = errors.New("stopped with Ctrl-C")
+
+// scrambleJob is one scramble. openxor scramble and the menu both run one.
+type scrambleJob struct {
+	path     string // the file or folder to scramble; empty to type a secret instead
+	k, n     int    // any k of the n shards rebuild it
+	outDir   string // the folder to save the shards in
+	device   string // --rng: a USB random number generator to use too
+	standard bool   // --standard-randomness: with no hardware randomness, use the standard randomness alone
+	menu     *menu  // from the menu, which asks instead of following standard
+}
+
+// run scrambles the file or folder at j.path into j.n shards, any j.k of which
+// rebuild it, and saves them in j.outDir. With no path, it asks for a secret
+// at the terminal instead. The shards are made from hardware randomness. If
+// anything stops it before the shards are saved, it leaves no shard file
+// behind.
+func (j scrambleJob) run(stdin io.Reader, stdout, stderr io.Writer) error {
+	if err := existingFolder(j.outDir); err != nil {
 		return err
 	}
 	var secret shard.Secret
 	var skipped []string
 	base := "secret"
-	if path != "" {
+	if j.path != "" {
 		var err error
-		if secret, skipped, err = readToScramble(path); err != nil {
+		if secret, skipped, err = readToScramble(j.path); err != nil {
 			return err
 		}
 		base = secret.Name
 	}
 	defer func() { clear(secret.Content) }()
-	names, err := shardNames(outDir, base, n)
+	names, err := shardNames(j.outDir, base, j.n)
 	if err != nil {
 		return err
-	}
-	if path == "" {
-		text, err := typeSecret(stdin, stderr)
-		if err != nil {
-			return err
-		}
-		secret = shard.Secret{Kind: shard.Text, Content: text}
 	}
 	for _, s := range skipped {
 		fmt.Fprintf(stderr, "Left out %s: it is a link or something else that isn't an ordinary file or folder.\n", s)
 	}
 
-	fmt.Fprintf(stderr, "Scrambling %s into %d shards…\n", secretLabel(secret), n)
-	shards, err := shard.Scramble(secret, k, n, entropy.NewReader(systemRandom))
-	switch {
-	case errors.Is(err, entropy.ErrHealth):
-		return friendly{"this computer's standard randomness failed a health test, so openxor stopped before saving any shards. Run openxor selftest to check it again", err}
-	case errors.Is(err, shard.ErrCheck):
-		return friendly{"openxor checked the new shards before saving them, and they didn't rebuild the original. That means a bug or faulty memory, so nothing was saved", err}
-	case err != nil:
+	// The randomness is checked before a secret is typed, so that nobody
+	// types one only to be told that nothing can be made. Until then, a
+	// typed secret counts as empty: the shards are the same size for any
+	// secret shorter than about 4 KB.
+	if j.path == "" {
+		secret = shard.Secret{Kind: shard.Text}
+	}
+	need, err := shard.Need(secret, j.k)
+	if err != nil {
+		return err
+	}
+	rnd, err := j.randomness(secret, need, stderr)
+	if err != nil {
+		return err
+	}
+	if j.path == "" {
+		text, err := typeSecret(stdin, stderr)
+		if err != nil {
+			return err
+		}
+		secret = shard.Secret{Kind: shard.Text, Content: text}
+		if need, err = shard.Need(secret, j.k); err != nil {
+			return err
+		}
+		if rnd.hasHardware() && rnd.speed == 0 && need > quickBytes {
+			rnd.speed = mixSpeed(rnd.sources)
+		}
+	}
+	if rnd, err = j.plan(secret, need, rnd, stderr); err != nil {
+		return err
+	}
+
+	shards, err := j.makeShards(secret, need, rnd, names, stderr)
+	if err != nil {
 		return err
 	}
 	defer func() {
@@ -126,20 +187,229 @@ func scrambleTo(path string, k, n int, outDir string, stdin io.Reader, stdout, s
 			clear(s.Data)
 		}
 	}()
-	if err := saveShards(names, shards); err != nil {
-		return err
-	}
 	size := shard.HeaderSize + len(shards[0].Data) + shard.SumSize
-	fmt.Fprintf(stderr, "✓ Saved %d shards of %s each:\n", n, humanSize(uint64(size)))
+	fmt.Fprintf(stderr, "✓ Saved %d shards of %s each:\n", j.n, humanSize(uint64(size)))
 	for _, name := range names {
 		fmt.Fprintln(stdout, name)
 	}
-	printScrambled(stderr, secret, k, n, names)
+	printScrambled(stderr, secret, j.k, j.n, rnd, names)
 	return nil
 }
 
+// randomness finds the hardware randomness to make the shards of s from, as
+// openxor generate does for pads, and times it if the need bytes they take may
+// take more than a few seconds. With no hardware randomness, it makes nothing
+// unless --standard-randomness was given; the menu asks instead.
+func (j scrambleJob) randomness(s shard.Secret, need int, stderr io.Writer) (padRandomness, error) {
+	sources, err := checkHardware(j.device, stderr)
+	if err != nil {
+		return padRandomness{}, err
+	}
+	rnd := padRandomness{sources: sources, speed: standardSpeed}
+	if !rnd.hasHardware() {
+		switch {
+		case j.menu != nil:
+			return rnd, j.menu.shardsWithoutHardware(s)
+		case !j.standard:
+			return rnd, needShardHardware(j.device, s)
+		}
+		say(stderr, "No hardware randomness found, so, as --standard-randomness asks, these shards come "+
+			"from this computer's standard randomness alone, labelled \"standard randomness: not P = NP-proof\".")
+		return rnd, nil
+	}
+	// A speed of 0 means not timed: the shards need so little that it can't take long.
+	rnd.speed = 0
+	if need > quickBytes {
+		rnd.speed = mixSpeed(sources)
+	}
+	say(stderr, fmt.Sprintf("openxor mixes %s with this computer's standard randomness, so the shards are "+
+		"P = NP-proof, as long as the hardware noise is as unpredictable as openxor assumes.",
+		pick(len(sources) == 1, "it", "them")))
+	return rnd, nil
+}
+
+// seedRisk explains why shards of what made from the standard randomness
+// alone aren't P = NP-proof.
+func seedRisk(what string) string {
+	return "it stretches a short secret seed, and parts of every scramble can be guessed, such as the bytes " +
+		"that say how long it is. So someone with a fast P = NP method and one shard fewer than it takes to " +
+		"rebuild " + what + " could work the seed out and rebuild it"
+}
+
+// needShardHardware explains why openxor won't make shards of s without
+// hardware randomness unless asked to.
+func needShardHardware(device string, s shard.Secret) error {
+	text := "Shards made from this computer's standard randomness alone aren't P = NP-proof: " +
+		seedRisk(secretLabel(s)) + " (white paper section 10). To make them anyway, labelled " +
+		"\"standard randomness: not P = NP-proof\", run the same command again with --standard-randomness."
+	if device == "" {
+		text += " Or plug in a USB random number generator and give its path with --rng."
+	}
+	return friendly{"openxor found no hardware randomness here that it can use, so it made no shards.\n  " +
+		strings.Join(wrap(text, 76), "\n  "), nil}
+}
+
+// plan says how long making the need bytes of randomness for the shards of
+// s will take, if it is more than a few seconds. When it is longer than
+// longScramble, the menu asks whether to wait for it, and may return the
+// standard randomness instead; the command line goes on.
+func (j scrambleJob) plan(s shard.Secret, need int, rnd padRandomness, stderr io.Writer) (padRandomness, error) {
+	wait := rnd.makes(uint64(need))
+	if rnd.speed == 0 || wait <= fewSeconds {
+		return rnd, nil
+	}
+	per := "1 random byte for each byte in a shard"
+	if j.k > 2 {
+		per = fmt.Sprintf("%d random bytes for each byte in a shard, one fewer than the %d shards it takes to rebuild %s",
+			j.k-1, j.k, secretLabel(s))
+	}
+	say(stderr, fmt.Sprintf("These shards need %s of randomness: %s. Making it takes %s here, at %s per second.",
+		humanSize(uint64(need)), per, roughly(wait), humanSize(uint64(rnd.speed))))
+	if wait <= longScramble || !rnd.hasHardware() {
+		return rnd, nil
+	}
+	if j.menu != nil {
+		return j.menu.waitForShards(s, need, wait, rnd)
+	}
+	text := "openxor will keep going. To stop at any time, press Ctrl-C: openxor then saves no shards."
+	if j.k > 2 {
+		text += fmt.Sprintf(" Fewer required shards are quicker: with --required 2, it takes %s.", roughly(rnd.makes(uint64(need/(j.k-1)))))
+	}
+	say(stderr, text)
+	return rnd, nil
+}
+
+// makeShards makes the shards of s from rnd, showing its progress if it takes
+// more than a few seconds, and saves them as names. Ctrl-C stops it. If
+// anything stops it, no shard file is left behind, and the error says so.
+func (j scrambleJob) makeShards(s shard.Secret, need int, rnd padRandomness, names []string, stderr io.Writer) ([]shard.Shard, error) {
+	stopped, stopWatching := interrupts()
+	defer stopWatching()
+	src, _, stopStreams, err := rnd.start()
+	if err != nil {
+		return nil, scrambleFailed(s, err, stopped)
+	}
+	fmt.Fprintf(stderr, "Scrambling %s into %d shards…\n", secretLabel(s), j.n)
+	coefficients := src
+	var prog *progress
+	if rnd.speed > 0 && rnd.makes(uint64(need)) > fewSeconds {
+		prog = startProgress(stderr, uint64(need), "randomness for the shards")
+		coefficients = prog.reader(src)
+	}
+	// The set ID is in every shard's header for anyone to see, so the
+	// standard randomness is enough for it. Every coefficient byte includes
+	// every hardware stream, and scrambling stops at the first failure, so
+	// the label is right for every shard made.
+	shards, err := shard.Scramble(s, j.k, j.n, shard.Randomness{
+		Set:          named{"this computer's standard randomness", entropy.NewReader(systemRandom)},
+		Coefficients: stoppable{coefficients, stopped},
+		Hardware:     rnd.hasHardware(),
+	})
+	if prog != nil {
+		prog.finish(err == nil)
+	}
+	stopStreams()
+	if err != nil {
+		return nil, scrambleFailed(s, err, stopped)
+	}
+	if err := saveShards(names, shards, func() bool { return closed(stopped) }); err != nil {
+		for _, sh := range shards {
+			clear(sh.Data)
+		}
+		if errors.Is(err, errInterrupted) {
+			return nil, scrambleFailed(s, err, stopped)
+		}
+		return nil, err
+	}
+	return shards, nil
+}
+
+// scrambleFailed explains why making the shards of s stopped with err. No
+// shard file was saved.
+func scrambleFailed(s shard.Secret, err error, stopped <-chan struct{}) error {
+	nothing := fmt.Sprintf("No shard files were saved, and %s.", untouched(s))
+	switch {
+	case closed(stopped) || errors.Is(err, errInterrupted):
+		return friendly{"stopped, because you pressed Ctrl-C. " + nothing, errInterrupted}
+	case errors.Is(err, entropy.ErrHealth):
+		return friendly{"stopped: the randomness failed a health test, so openxor didn't finish the shards. " +
+			sentence(explainSource(err)) + ". " + nothing +
+			" Try again. If it happens again, run openxor selftest to check this computer's randomness.", err}
+	case errors.Is(err, shard.ErrCheck):
+		return friendly{"openxor checked the new shards before saving them, and they didn't rebuild the original. " +
+			"That means a bug or faulty memory. " + nothing, err}
+	}
+	return friendly{fmt.Sprintf("stopped before the shards were finished (%v). %s", err, nothing), err}
+}
+
+// untouched says that what was scrambled is as it was.
+func untouched(s shard.Secret) string {
+	if s.Kind == shard.Text {
+		return "openxor kept no copy of your typed secret"
+	}
+	return secretLabel(s) + " is untouched"
+}
+
+// sentence returns s with its first letter in capitals.
+func sentence(s string) string {
+	if s == "" {
+		return s
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(r)) + s[size:]
+}
+
+// interrupts returns a channel that is closed when the person presses Ctrl-C
+// or closes the window, and a function that stops watching for that. Until
+// then, those no longer stop openxor straight away, so that it can say what
+// it did and leave nothing behind. Tests replace it.
+var interrupts = func() (<-chan struct{}, func()) {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	stopped := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-sig:
+			close(stopped)
+		case <-done:
+		}
+	}()
+	var once sync.Once
+	return stopped, func() {
+		once.Do(func() {
+			signal.Stop(sig)
+			close(done)
+		})
+	}
+}
+
+// closed reports whether c is closed.
+func closed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+// stoppable reads from r at most 4 KB at a time, and returns errInterrupted
+// once stop is closed, so that Ctrl-C stops a long scramble within a moment.
+type stoppable struct {
+	r    io.Reader
+	stop <-chan struct{}
+}
+
+func (s stoppable) Read(p []byte) (int, error) {
+	if closed(s.stop) {
+		return 0, errInterrupted
+	}
+	return s.r.Read(p[:min(len(p), 4<<10)])
+}
+
 // printScrambled says what scramble made, how it was checked, and what to do next.
-func printScrambled(stderr io.Writer, s shard.Secret, k, n int, names []string) {
+func printScrambled(stderr io.Writer, s shard.Secret, k, n int, rnd padRandomness, names []string) {
 	what := secretLabel(s)
 	switch {
 	case k == n && k == 2:
@@ -155,8 +425,9 @@ func printScrambled(stderr io.Writer, s shard.Secret, k, n int, names []string) 
 		fmt.Fprintf(stderr, "  Any %d of the %d rebuild %s.\n", k, n, what)
 		fmt.Fprintf(stderr, "  Fewer than %d show nothing about it.\n", k)
 	}
-	fmt.Fprintln(stderr, "  Randomness: this computer's standard generator, so these shards are not yet")
-	fmt.Fprintln(stderr, "  P = NP-proof.")
+	for _, line := range wrap(rnd.about("shards"), 76) {
+		fmt.Fprintln(stderr, "  "+line)
+	}
 
 	checks, every := shard.Checks(k, n)
 	switch {
@@ -517,9 +788,10 @@ func writeNewSynced(path string, data []byte) error {
 }
 
 // saveShards writes each shard to its file, then reads the file back and
-// checks it holds exactly what was written. If anything fails, it removes the
-// shard files it made.
-func saveShards(names []string, shards []shard.Shard) error {
+// checks it holds exactly what was written. Before each file, it asks stopped
+// whether to stop, and stops with errInterrupted if so. If anything fails, or
+// it stops, it removes the shard files it made.
+func saveShards(names []string, shards []shard.Shard, stopped func() bool) error {
 	var made []string
 	ok := false
 	defer func() {
@@ -530,6 +802,9 @@ func saveShards(names []string, shards []shard.Shard) error {
 		}
 	}()
 	for i, s := range shards {
+		if stopped() {
+			return errInterrupted
+		}
 		b, err := s.MarshalBinary()
 		if err != nil {
 			return err
@@ -595,7 +870,7 @@ func cmdUnscramble(args []string, stdin io.Reader, stdout, stderr io.Writer) err
 		return err
 	}
 	defer clear(secret.Content)
-	return saveRebuilt(secret, shards[0].Required, *outDir, stdout, stderr)
+	return saveRebuilt(secret, shards[0], *outDir, stdout, stderr)
 }
 
 // readShard reads the shard file at path. Its errors say in plain words what
@@ -612,13 +887,17 @@ func readShard(path string) (shard.Shard, error) {
 		return shard.Shard{}, err
 	}
 	s, err := shard.Parse(b)
+	var old *shard.VersionError
 	switch {
 	case errors.Is(err, shard.ErrDamaged):
 		return shard.Shard{}, friendly{fmt.Sprintf("%s is damaged: its checksum doesn't match its contents, so openxor is leaving it out", path), err}
 	case errors.Is(err, shard.ErrNotShard):
 		return shard.Shard{}, friendly{fmt.Sprintf("%s isn't an openxor shard", path), err}
+	case errors.As(err, &old) && old.Version < shard.Version:
+		return shard.Shard{}, friendly{fmt.Sprintf("%s was made by a test version of openxor from before its first release, "+
+			"in a shard format this version can't read. Unscramble it with the openxor that made it, then scramble it again", path), err}
 	case errors.Is(err, shard.ErrVersion):
-		return shard.Shard{}, friendly{fmt.Sprintf("%s was made by a different version of openxor; use the latest openxor to unscramble it", path), err}
+		return shard.Shard{}, friendly{fmt.Sprintf("%s was made by a newer version of openxor; use the latest openxor to unscramble it", path), err}
 	}
 	return s, err
 }
@@ -642,12 +921,15 @@ func rebuildSecret(shards []shard.Shard, from []string, damaged int, stderr io.W
 }
 
 // saveRebuilt saves a rebuilt file or folder in outDir, or shows a typed
-// secret, and says what it did. used is how many shards it took.
-func saveRebuilt(secret shard.Secret, used int, outDir string, stdout, stderr io.Writer) error {
+// secret, and says what it did. from is one of the shards it was rebuilt
+// from; they all have the same settings and label.
+func saveRebuilt(secret shard.Secret, from shard.Shard, outDir string, stdout, stderr io.Writer) error {
+	used := from.Required
 	switch secret.Kind {
 	case shard.Text:
 		fmt.Fprintf(stderr, "✓ Rebuilt your typed secret from %d shards. It matches the fingerprint kept inside them:\n", used)
 		fmt.Fprintln(stdout, string(secret.Content))
+		printLabel(stderr, from.Hardware)
 		return nil
 	case shard.File:
 		path, err := restoreFile(outDir, secret)
@@ -673,7 +955,19 @@ func saveRebuilt(secret shard.Secret, used int, outDir string, stdout, stderr io
 	}
 	fmt.Fprintln(stderr, "  It matches the fingerprint of the original kept inside the shards, so it is")
 	fmt.Fprintln(stderr, "  exactly what was scrambled. The shards are unchanged.")
+	printLabel(stderr, from.Hardware)
 	return nil
+}
+
+// printLabel says what the shards' label says about their randomness.
+func printLabel(stderr io.Writer, hardware bool) {
+	if hardware {
+		fmt.Fprintln(stderr, "  The shards are labelled \"made from hardware randomness: P = NP-proof\".")
+		return
+	}
+	fmt.Fprintln(stderr, "  The shards are labelled \"standard randomness: not P = NP-proof\". To replace")
+	fmt.Fprintln(stderr, "  them with P = NP-proof shards, scramble it again on a computer with hardware")
+	fmt.Fprintln(stderr, "  randomness, then destroy all of these shards.")
 }
 
 // numberOf returns "1 file", "2 files" and so on.
