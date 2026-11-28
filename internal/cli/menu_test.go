@@ -485,3 +485,45 @@ func TestLooksLikePickupCode(t *testing.T) {
 		}
 	}
 }
+
+// TestMenuNoHardware generates a pair of vaults from the menu on a computer
+// without hardware randomness: openxor asks before using the standard
+// randomness alone, and labels the pads if it does.
+func TestMenuNoHardware(t *testing.T) {
+	t.Chdir(t.TempDir())
+	useHardware(t, noHardware)
+	// Generate (1), names, the suggested files, then go back (2) when told
+	// there's no hardware randomness, and quit (q).
+	_, errOut, code := runScript(t, newScript("1", "jamie", "sam", "", "", "2", "q"))
+	if code != 0 || !strings.Contains(errOut, "found no hardware randomness here") {
+		t.Fatalf("menu: code %d\n%s", code, errOut)
+	}
+	if found, _ := vaultsHere(); len(found) != 0 {
+		t.Fatalf("going back made vaults: %v", found)
+	}
+	// Again, making them anyway (1): a small pad, a password twice, then
+	// status (4) and quit (5).
+	out, errOut, code := runScript(t, newScript("1", "jamie", "sam", "", "", "1", "64KB", jamiePW, jamiePW, "4", "5"))
+	if code != 0 || pickupFrom(out) == "" {
+		t.Fatalf("menu: code %d\n%s\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "sam: 64.0 KB of 64.0 KB left for sending  [standard randomness: not P = NP-proof]") {
+		t.Errorf("status should label the pads:\n%s", out)
+	}
+}
+
+// TestMenuSuggestsSize checks that the menu suggests a pad size that takes
+// about 10 minutes at the speed measured, and makes it when Enter is pressed.
+func TestMenuSuggestsSize(t *testing.T) {
+	t.Chdir(t.TempDir())
+	out, errOut, code := runScript(t, newScript("1", "jamie", "sam", "", "", "", jamiePW, jamiePW, "4", "5"))
+	if code != 0 {
+		t.Fatalf("menu: code %d\n%s", code, errOut)
+	}
+	if !strings.Contains(errOut, "Pad size [112KB]:") || !strings.Contains(flat(errOut), "112.0 KB takes about 10 minutes to make here, and covers about 800 short messages each way") {
+		t.Errorf("the menu should suggest 112KB:\n%s", errOut)
+	}
+	if !strings.Contains(out, "sam: 112.0 KB of 112.0 KB left for sending\n") {
+		t.Errorf("status should show the suggested size, with no warning:\n%s", out)
+	}
+}

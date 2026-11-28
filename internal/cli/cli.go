@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 
-	"openxor.com/internal/entropy"
 	"openxor.com/internal/words"
 	"openxor.com/message"
 	"openxor.com/vault"
@@ -31,7 +30,8 @@ var usage = `openxor: one-time pads that stay secure even if P = NP
 
 Usage:
   openxor
-  openxor generate --vault YOU.oxv --name YOU --contact NAME --contact-vault NAME.oxv [--size 1GB] [--harder]
+  openxor generate --vault YOU.oxv --name YOU --contact NAME --contact-vault NAME.oxv
+                   [--size 1GB] [--harder] [--rng PATH] [--standard-randomness]
   openxor open --vault FILE
   openxor send --vault FILE --to NAME [--file FILE] [--block] [--out FILE]
   openxor receive --vault FILE [--in FILE] [--out-dir DIR]
@@ -40,11 +40,20 @@ Usage:
   openxor forget --no-preserve [--vault FILE] [--practice]
   openxor scramble [FILE or FOLDER] [--shards N --required K] [--out DIR]
   openxor unscramble SHARD... [--out DIR]
-  openxor selftest [--harder]
+  openxor selftest [--harder] [--rng PATH]
   openxor version
 
 Run openxor on its own, at a terminal, for a menu that asks for each value in
 turn. Start there if you're new.
+
+openxor generate makes pads from hardware randomness: tiny variations in how
+long the processor takes for the same task, the processor's noise instruction
+where it has one, and a USB random number generator if you give its path with
+--rng (such as /dev/ttyACM0, /dev/cu.usbmodem1101 or COM3). It mixes them with
+the computer's standard randomness. Without --size, it picks a size that takes
+about 10 minutes to make. If it finds no hardware randomness, it makes nothing
+unless you add --standard-randomness; those pads are labelled "standard
+randomness: not P = NP-proof".
 
 Passwords and pickup codes are typed at the terminal and never shown. For
 scripts, --password-file and --new-password-file read them from a file instead.
@@ -393,8 +402,10 @@ func cmdGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 	you := fs.String("name", "", "your name, as your contact will see it")
 	them := fs.String("contact", "", "your contact's name")
 	themPath := fs.String("contact-vault", "", "where to create your contact's vault file")
-	sizeText := fs.String("size", "1GB", "pad size for each direction, such as 40MB or 1GB")
+	padSize := fs.String("size", "", "pad size for each direction, such as 40MB or 1GB; without it, a size that takes about 10 minutes to make")
 	harder := fs.Bool("harder", false, "slower to unlock, and slower for a thief to guess")
+	device := fs.String("rng", "", "also use the USB random number generator at this path, such as /dev/ttyACM0, /dev/cu.usbmodem1101 or COM3")
+	standard := fs.Bool("standard-randomness", false, "if no hardware randomness is found, make the pads from this computer's standard randomness alone, labelled not P = NP-proof")
 	pwFile := fs.String("password-file", "", "read your password from this file instead of the terminal")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -402,17 +413,32 @@ func cmdGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 	if err := need(map[string]string{"vault": *vaultPath, "name": *you, "contact": *them, "contact-vault": *themPath}); err != nil {
 		return err
 	}
-	size, err := parseSize(*sizeText)
+	var size uint64
+	if *padSize != "" {
+		var err error
+		if size, err = parseSize(*padSize); err != nil {
+			return err
+		}
+	}
+	rnd, err := findRandomness(*device, stderr)
 	if err != nil {
 		return err
 	}
+	if !rnd.hasHardware() {
+		if !*standard {
+			return needHardware(*device)
+		}
+		say(stderr, "No hardware randomness found, so, as --standard-randomness asks, these pads come "+
+			"from this computer's standard randomness alone, labelled \"standard randomness: not P = NP-proof\".")
+	}
+	size = planSize(size, rnd, stderr)
 	s := settings(*harder)
 	mine, made, err := openOrCreate(*vaultPath, *pwFile, s, stdin, stderr)
 	if err != nil {
 		return err
 	}
 	defer mine.Close()
-	return makePair(pairPlan{mine: mine, minePath: *vaultPath, madeMine: made, you: *you, them: *them, themPath: *themPath, size: size, s: s}, stdout, stderr)
+	return makePair(pairPlan{mine: mine, minePath: *vaultPath, madeMine: made, you: *you, them: *them, themPath: *themPath, size: size, s: s, rnd: rnd}, stdout, stderr)
 }
 
 // openOrCreate unlocks the vault at path, or creates it, locked with a new
@@ -435,9 +461,10 @@ func openOrCreate(path, pwFile string, s vault.Settings, stdin io.Reader, stderr
 	return v, err == nil, err
 }
 
-// pairPlan is a pair of vaults to generate: pads for the contact them are
-// added to the user's own vault, mine, at minePath, and their new vault is
-// created at themPath. madeMine says that this run of openxor created mine.
+// pairPlan is a pair of vaults to generate: pads for the contact them, made
+// from rnd, are added to the user's own vault, mine, at minePath, and their
+// new vault is created at themPath. madeMine says that this run of openxor
+// created mine.
 type pairPlan struct {
 	mine     *vault.Vault
 	minePath string
@@ -447,13 +474,14 @@ type pairPlan struct {
 	themPath string
 	size     uint64
 	s        vault.Settings
+	rnd      padRandomness
 }
 
 // makePair generates the pair of vaults p plans: it creates the contact's
-// vault, locked with a new pickup code, writes matching pads to it and to the
-// user's, and shows the pickup code once. If anything fails, it removes every
-// vault file this run created, the user's own included, and its error says
-// what was and wasn't changed.
+// vault, locked with a new pickup code, writes matching pads made from p.rnd
+// to it and to the user's, and shows the pickup code once. If anything fails,
+// it removes every vault file this run created, the user's own included, and
+// its error says what was and wasn't changed.
 func makePair(p pairPlan, stdout, stderr io.Writer) error {
 	for _, c := range p.mine.Contacts() {
 		if c.Name == p.them {
@@ -471,9 +499,17 @@ func makePair(p pairPlan, stdout, stderr io.Writer) error {
 	if err != nil {
 		return p.undo(nil, false, p.themPath+" couldn't be created", err)
 	}
+	src, flags, stop, err := p.rnd.start()
+	if err != nil {
+		return p.padsFailed(theirs, err)
+	}
 	fmt.Fprintf(stderr, "Writing %s of pad in each direction to both vaults…\n", humanSize(p.size))
-	if err := vault.MakePair(p.mine, theirs, p.them, p.you, p.size, p.size, entropy.NewReader(systemRandom), 0); err != nil {
-		return p.undo(theirs, false, "the pads couldn't be written to both vaults", err)
+	prog := startProgress(stderr, 2*p.size)
+	err = vault.MakePair(p.mine, theirs, p.them, p.you, p.size, p.size, prog.reader(src), flags)
+	prog.finish(err == nil)
+	stop()
+	if err != nil {
+		return p.padsFailed(theirs, err)
 	}
 	if err := theirs.Close(); err != nil {
 		return p.undo(theirs, true, p.themPath+" couldn't be closed after writing", err)
@@ -481,7 +517,7 @@ func makePair(p pairPlan, stdout, stderr io.Writer) error {
 
 	fmt.Fprintf(stderr, `✓ Generated a pair of vaults with matching pads, %s in each direction,
   checked byte for byte. In %s you are %q; in your vault they are %q.
-  Randomness: this computer's standard generator, so these pads are not yet P = NP-proof.
+  %s
 
 Next:
   1. Give %s to %s in person, or post it in a tamper-evident bag.
@@ -490,7 +526,7 @@ Next:
   3. They run: openxor open --vault %s
 
 Pickup code (shown once):
-`, humanSize(p.size), filepath.Base(p.themPath), p.you, p.them, p.themPath, p.them, filepath.Base(p.themPath))
+`, humanSize(p.size), filepath.Base(p.themPath), p.you, p.them, p.rnd.words(), p.themPath, p.them, filepath.Base(p.themPath))
 	fmt.Fprintln(stdout, code)
 	return nil
 }

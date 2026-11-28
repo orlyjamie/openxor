@@ -4,20 +4,76 @@ package cli
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"openxor.com/internal/hwrand"
 	"openxor.com/message"
 	"openxor.com/vault"
 )
 
+// realHardware finds this computer's real hardware randomness, and
+// realMixSpeed measures it, for the tests that use them; the others use
+// testHardware, which is faster, and claim testSpeed.
+var realHardware, realMixSpeed = findHardware, mixSpeed
+
+// testSpeed is the speed tests claim the hardware mixes at, in bytes per
+// second, so that without --size openxor generate makes small pads: 112 KB
+// each way.
+const testSpeed = 400
+
+// testHardware stands in for this computer's hardware randomness in tests:
+// random bytes from the operating system, credited with 4 bits per byte. A
+// USB generator at device is real.
+func testHardware(device string) []*hwrand.Source {
+	s := hwrand.FromReader("test noise", "random bytes standing in for hardware", rand.Reader, 4)
+	found := []*hwrand.Source{s}
+	if device != "" {
+		found = append(found, hwrand.Device(device))
+	}
+	for _, s := range found {
+		s.Check()
+	}
+	return found
+}
+
+// useHardware makes the test use find instead of testHardware.
+func useHardware(t *testing.T, find func(string) []*hwrand.Source) {
+	t.Helper()
+	findHardware = find
+	t.Cleanup(func() { findHardware = testHardware })
+}
+
+// noHardware finds only a source that fails its check, as on a computer
+// without hardware randomness.
+func noHardware(string) []*hwrand.Source {
+	s := hwrand.FromReader("broken noise", "a source stuck on one value", bytes.NewReader(make([]byte, 1<<20)), 4)
+	s.Check()
+	return []*hwrand.Source{s}
+}
+
+// goesStuck gives n random bytes, then only zeros.
+type goesStuck struct{ n int }
+
+func (g *goesStuck) Read(p []byte) (int, error) {
+	k := min(len(p), max(g.n, 0))
+	rand.Read(p[:k])
+	clear(p[k:])
+	g.n -= k
+	return len(p), nil
+}
+
 func TestMain(m *testing.M) {
 	fast := vault.Settings{MemoryKiB: 64, Passes: 1, Lanes: 1}
 	testSettings = &fast
+	findHardware = testHardware
+	mixSpeed = func([]*hwrand.Source) float64 { return testSpeed }
 	os.Exit(m.Run())
 }
 
@@ -56,6 +112,12 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "never in the same parcel or message") {
 		t.Fatalf("%s should explain how to hand over the vault:\n%s", "generate", errOut)
+	}
+	for _, want := range []string{"✓ test noise", "Making 64.0 KB of pad in each direction takes about 5 minutes here",
+		"✓ Made 128.0 KB of pad", "Randomness: test noise, mixed with this computer's standard generator"} {
+		if !strings.Contains(flat(errOut), want) {
+			t.Errorf("generate should say %q:\n%s", want, errOut)
+		}
 	}
 	codeFile := writeFile(t, dir, "pickup", "  "+strings.ToUpper(pickup)+"\n")
 
@@ -120,8 +182,8 @@ func TestEndToEnd(t *testing.T) {
 
 	// Status, then forget.
 	out, _, code = run(t, "", "status", "--vault", jamie, "--password-file", pwJamie)
-	if code != 0 || !strings.Contains(out, "sam") || !strings.Contains(out, "standard randomness") {
-		t.Fatalf("status:\n%s", out)
+	if code != 0 || !strings.Contains(out, "sam") || strings.Contains(out, "standard randomness") {
+		t.Fatalf("status should show sam, with no warning for pads made with hardware randomness:\n%s", out)
 	}
 	if _, errOut, code := run(t, "", "forget", "--vault", jamie, "--yes", "--password-file", pwJamie, "sam"); code != 0 {
 		t.Fatalf("forget: %s", errOut)
@@ -315,5 +377,201 @@ func TestVaultOpenElsewhere(t *testing.T) {
 	v.Close()
 	if out, errOut, code := run(t, "", "status", "--vault", "jamie.oxv", "--password-file", "jamie.pw"); code != 0 || !strings.Contains(out, "sam") {
 		t.Errorf("status after the other one closed: code %d\n%s", code, errOut)
+	}
+}
+
+func generateArgs(dir, contact string) []string {
+	return []string{"generate", "--vault", filepath.Join(dir, "jamie.oxv"), "--name", "jamie", "--contact", contact,
+		"--contact-vault", filepath.Join(dir, contact+".oxv"), "--password-file", filepath.Join(dir, "jamie.pw")}
+}
+
+// TestGenerateNeedsHardware checks that openxor generate makes nothing
+// without hardware randomness, unless --standard-randomness is given, and
+// that pads made that way are labelled (white paper section 5).
+func TestGenerateNeedsHardware(t *testing.T) {
+	useHardware(t, noHardware)
+	dir := t.TempDir()
+	pw := writeFile(t, dir, "jamie.pw", "jamie's long password\n")
+	args := append(generateArgs(dir, "sam"), "--size", "64KB")
+	_, errOut, code := run(t, "", args...)
+	if code != 1 || !strings.Contains(errOut, "✗ broken noise") || !strings.Contains(errOut, "found no hardware randomness") ||
+		!strings.Contains(errOut, "--standard-randomness") || !strings.Contains(errOut, "--rng") {
+		t.Fatalf("generate without hardware randomness: code %d, want 1 and an explanation\n%s", code, errOut)
+	}
+	for _, name := range []string{"jamie.oxv", "sam.oxv"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was made although generate refused: %v", name, err)
+		}
+	}
+	out, errOut, code := run(t, "", append(args, "--standard-randomness")...)
+	if code != 0 || len(strings.Fields(out)) != 5 || !strings.Contains(errOut, "standard generator only") {
+		t.Fatalf("generate --standard-randomness: code %d\n%s%s", code, out, errOut)
+	}
+	out, _, _ = run(t, "", "status", "--vault", filepath.Join(dir, "jamie.oxv"), "--password-file", pw)
+	if !strings.Contains(out, "sam: 64.0 KB of 64.0 KB left for sending  [standard randomness: not P = NP-proof]") {
+		t.Fatalf("pads made from standard randomness should be labelled:\n%s", out)
+	}
+}
+
+// TestGenerateStopsWhenHardwareFails checks that when hardware randomness
+// fails a health test halfway through, openxor generate stops, removes the
+// contact's half-made vault, leaves the user's vault exactly as it was, and
+// says so.
+func TestGenerateStopsWhenHardwareFails(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "jamie.pw", "jamie's long password\n")
+	if _, errOut, code := run(t, "", append(generateArgs(dir, "sam"), "--size", "16KB")...); code != 0 {
+		t.Fatalf("generate: %s", errOut)
+	}
+	jamie := filepath.Join(dir, "jamie.oxv")
+	before, err := os.ReadFile(jamie)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useHardware(t, func(string) []*hwrand.Source {
+		s := hwrand.FromReader("flaky noise", "a source that gets stuck", &goesStuck{n: 200 << 10}, 4)
+		s.Check()
+		return []*hwrand.Source{s}
+	})
+	out, errOut, code := run(t, "", append(generateArgs(dir, "alex"), "--size", "64KB")...)
+	if code != 1 || out != "" {
+		t.Fatalf("generate with failing hardware: code %d, want 1 and no pickup code\n%s%s", code, out, errOut)
+	}
+	for _, want := range []string{"stopped: the randomness failed a health test", "flaky noise failed a health test: the byte 0x00 came",
+		filepath.Join(dir, "alex.oxv") + ", which openxor had just created, was removed again.", "Your vault " + jamie + " is as it was.",
+		"Try again. If it happens again, run openxor selftest"} {
+		if !strings.Contains(flat(errOut), want) {
+			t.Errorf("generate should say %q:\n%s", want, errOut)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "alex.oxv")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the contact's half-made vault was left behind: %v", err)
+	}
+	if after, err := os.ReadFile(jamie); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the user's vault changed (%d bytes before, %d after): %v", len(before), len(after), err)
+	}
+}
+
+// TestGenerateDefaultSize checks the size chosen without --size: about 10
+// minutes' worth at the speed measured, here testSpeed.
+func TestGenerateDefaultSize(t *testing.T) {
+	dir := t.TempDir()
+	pw := writeFile(t, dir, "jamie.pw", "jamie's long password\n")
+	_, errOut, code := run(t, "", generateArgs(dir, "sam")...)
+	if code != 0 {
+		t.Fatalf("generate: %s", errOut)
+	}
+	if want := "No --size given, so each pad will be 112.0 KB: enough for about 800 short messages each way, of up to 100 characters each. Making both pads takes about 10 minutes here."; !strings.Contains(flat(errOut), want) {
+		t.Errorf("generate should say %q:\n%s", want, errOut)
+	}
+	if out, _, _ := run(t, "", "status", "--vault", filepath.Join(dir, "jamie.oxv"), "--password-file", pw); !strings.Contains(out, "sam: 112.0 KB of 112.0 KB left") {
+		t.Errorf("status:\n%s", out)
+	}
+}
+
+// TestGenerateWithDevice uses a fake USB generator, a file of random bytes,
+// with --rng. openxor itself refuses an ordinary file.
+func TestGenerateWithDevice(t *testing.T) {
+	hwrand.AllowFiles = true
+	t.Cleanup(func() { hwrand.AllowFiles = false })
+	dir := t.TempDir()
+	writeFile(t, dir, "jamie.pw", "jamie's long password\n")
+	noise := make([]byte, 2<<20)
+	rand.Read(noise)
+	device := filepath.Join(dir, "rng")
+	if err := os.WriteFile(device, noise, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := run(t, "", append(generateArgs(dir, "sam"), "--size", "64KB", "--rng", device)...)
+	if code != 0 || len(strings.Fields(out)) != 5 {
+		t.Fatalf("generate --rng: code %d\n%s%s", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "✓ the USB generator at") || !strings.Contains(flat(errOut), "Randomness: test noise and the USB generator at") {
+		t.Errorf("generate should say it used the USB generator:\n%s", errOut)
+	}
+
+	// A device that doesn't work stops openxor before it makes anything.
+	missing := filepath.Join(dir, "no-such-device")
+	_, errOut, code = run(t, "", append(generateArgs(dir, "alex"), "--size", "64KB", "--rng", missing)...)
+	if code != 1 || !strings.Contains(flat(errOut), "can't be used, so openxor stopped before making anything") ||
+		!strings.Contains(flat(errOut), "because there's nothing at that path") {
+		t.Fatalf("generate with a missing --rng device: code %d\n%s", code, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "alex.oxv")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a vault was made although the device failed: %v", err)
+	}
+
+	// So does an ordinary file, whose bytes would be the same for every pair
+	// of pads made from it.
+	hwrand.AllowFiles = false
+	_, errOut, code = run(t, "", append(generateArgs(dir, "alex"), "--size", "64KB", "--rng", device)...)
+	if code != 1 || !strings.Contains(flat(errOut), "because it's an ordinary file, not a generator") {
+		t.Fatalf("generate with an ordinary file as the --rng device: code %d\n%s", code, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "alex.oxv")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a vault was made from an ordinary file: %v", err)
+	}
+}
+
+// TestRealHardware runs selftest and generate with this computer's real
+// hardware randomness, so the test log shows what each machine has.
+func TestRealHardware(t *testing.T) {
+	useHardware(t, realHardware)
+	mixSpeed = realMixSpeed
+	t.Cleanup(func() { mixSpeed = func([]*hwrand.Source) float64 { return testSpeed } })
+	out, errOut, code := run(t, "", "selftest")
+	t.Logf("openxor selftest: exit code %d\n%s%s", code, out, errOut)
+	if !strings.Contains(out, "✓ Hardware randomness:") || !strings.Contains(flat(out), "timing jitter, tiny, unpredictable differences") {
+		t.Fatalf("selftest should find timing jitter here")
+	}
+	dir := t.TempDir()
+	pw := writeFile(t, dir, "jamie.pw", "jamie's long password\n")
+	out, errOut, code = run(t, "", append(generateArgs(dir, "sam"), "--size", "16KB")...)
+	t.Logf("openxor generate --size 16KB: exit code %d\n%s", code, errOut)
+	if code != 0 || len(strings.Fields(out)) != 5 {
+		t.Fatalf("generate: code %d", code)
+	}
+	if out, _, _ := run(t, "", "status", "--vault", filepath.Join(dir, "jamie.oxv"), "--password-file", pw); !strings.Contains(out, "sam: 16.0 KB") || strings.Contains(out, "standard randomness") {
+		t.Errorf("pads made with hardware randomness should have no warning:\n%s", out)
+	}
+}
+
+// TestExplainPermission checks what openxor says when the system won't let it
+// open a USB generator, which has a different usual cause on each system.
+func TestExplainPermission(t *testing.T) {
+	got := explainSource(&os.PathError{Op: "open", Path: "the generator", Err: os.ErrPermission})
+	want := map[string]string{"windows": "another program", "linux": "dialout group"}[runtime.GOOS]
+	if want == "" {
+		want = "this account isn't allowed to read it"
+	}
+	if !strings.Contains(got, want) {
+		t.Errorf("on %s, a refused device should be explained with %q, not:\n%s", runtime.GOOS, want, got)
+	}
+}
+
+func TestSizeWords(t *testing.T) {
+	for n, want := range map[uint64]string{7: "7", 99: "99", 796: "800", 7281: "7,300", 268435: "270,000", 1234567: "1,200,000"} {
+		if got := approx(n); got != want {
+			t.Errorf("approx(%d) = %q, want %q", n, got, want)
+		}
+	}
+	for n, want := range map[uint64]string{1 << 30: "1GB", 37 << 20: "37MB", 112 << 10: "112KB", 4097: "4097"} {
+		if got := sizeText(n); got != want {
+			t.Errorf("sizeText(%d) = %q, want %q", n, got, want)
+		}
+		if n%16 == 0 {
+			if back, err := parseSize(want); err != nil || back != n {
+				t.Errorf("parseSize(%q) = %d, %v", want, back, err)
+			}
+		}
+	}
+	for speed, want := range map[float64]uint64{1e12: 1 << 30, 100 << 10: 29 << 20, 400: 112 << 10, 10: 64 << 10} {
+		if got := defaultSize(speed); got != want {
+			t.Errorf("defaultSize(%v) = %d, want %d", speed, got, want)
+		}
+	}
+	if shortMessage() != 144 {
+		t.Errorf("a 100-character message uses %d bytes of pad, want 144", shortMessage())
 	}
 }
