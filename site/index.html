@@ -162,7 +162,7 @@
     <ul class="limits">
       <li><span>—</span><span>One-time pad encryption of text and files. Each pad byte is used once, then erased.</span></li>
       <li><span>—</span><span>One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.</span></li>
-      <li><span>—</span><span>Pads made from hardware randomness on the computer you already have: timing jitter on every computer, plus the processor's noise circuit (RDSEED) on Intel and AMD, and a USB generator if you add one. Every source is checked with the NIST SP 800-90B health tests, then mixed with the computer's own randomness. <code>openxor selftest</code> shows which sources this computer has and how fast it makes pads.</span></li>
+      <li><span>—</span><span>Pads and shards made from hardware randomness on the computer you already have: timing jitter on every computer, plus the processor's noise circuit (RDSEED) on Intel and AMD, and a USB generator if you add one. Every source is checked with the NIST SP 800-90B health tests, then mixed with the computer's own randomness. <code>openxor selftest</code> shows which sources this computer has and how fast it makes pads.</span></li>
       <li><span>—</span><span>Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each drive is password-locked (Argon2id, AES-256).</span></li>
       <li><span>—</span><span>Files kept for yourself: <code>openxor scramble</code> turns a file, a folder or a typed secret into shards kept in different places: two by default, both required, or any number with <code>--shards</code> and <code>--required</code>.</span></li>
       <li><span>—</span><span>One static binary for macOS, Windows and Linux. No network code, no accounts, no telemetry.</span></li>

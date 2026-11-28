@@ -165,6 +165,12 @@ func TestWrap(t *testing.T) {
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+	// A line never breaks inside "P = NP".
+	got = wrap("so the shards are P = NP-proof, as long as", 20)
+	want = []string{"so the shards are", "P = NP-proof, as", "long as"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %q, want %q", got, want)
+	}
 }
 
 func TestMemory(t *testing.T) {

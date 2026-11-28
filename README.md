@@ -9,7 +9,7 @@ openxor is an open-source command-line toolkit and Go library for information-th
 
 The trade-off is key distribution. Before two parties can communicate, the pad has to travel physically on a removable drive: handed over in person, or posted or couriered in a tamper-evident bag. After that, only the scrambled messages and files travel over the network; the pad itself never does. Every byte sent uses up one byte of the pad, so a new drive has to be handed over or posted when it runs out.
 
-> **openxor is experimental and has not been independently audited.** It is not a replacement for TLS, Signal or PGP in everyday use. The command-line tool is still being written, and there is no release yet. You can already generate a pair of vaults, send and read messages and files, scramble files into shards, and check a computer with `openxor selftest`. Pads are made from hardware randomness on any computer: timing jitter everywhere, the processor's noise instruction where there is one, and a USB generator if you add one. Shards are still made from the computer's standard randomness, so openxor says they are not yet P = NP-proof. Signed releases are still to come.
+> **openxor is experimental and has not been independently audited.** It is not a replacement for TLS, Signal or PGP in everyday use. The command-line tool is still being written, and there is no release yet. You can already generate a pair of vaults, send and read messages and files, scramble files into shards, and check a computer with `openxor selftest`. Pads and shards are made from hardware randomness on any computer: timing jitter everywhere, the processor's noise instruction where there is one, and a USB generator if you add one. Signed releases are still to come.
 
 **Website:** [openxor.com](https://openxor.com) · [How it works](https://openxor.com/how) · [Walkthrough](https://openxor.com/walkthrough) · [White paper (draft)](docs/whitepaper.md)
 
@@ -17,15 +17,14 @@ The trade-off is key distribution. Before two parties can communicate, the pad h
 
 - One-time pad encryption of text and files. Each pad byte is used once, then erased.
 - One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.
-- Pads made from hardware randomness on the computer you already have: timing jitter on every computer, `RDSEED` or `RNDRRS` where the processor has it, and a USB generator with `--rng`. Each source passes the NIST SP 800-90B health tests, goes through a Toeplitz extractor, and is mixed with the computer's own randomness. `openxor selftest` checks this computer's randomness and hardware sources, the published test results and how long unlocking takes.
+- Pads and shards made from hardware randomness on the computer you already have: timing jitter on every computer, `RDSEED` or `RNDRRS` where the processor has it, and a USB generator with `--rng`. Each source passes the NIST SP 800-90B health tests, goes through a Toeplitz extractor, and is mixed with the computer's own randomness. `openxor selftest` checks this computer's randomness and hardware sources, the published test results and how long unlocking takes.
 - Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each vault is password-locked (Argon2id, AES-256).
-- Files kept for yourself: `openxor scramble` turns a file, a folder or a typed secret into shards kept in different places: two by default, both required, or any number with `--shards` and `--required`.
+- Files kept for yourself: `openxor scramble` turns a file, a folder or a typed secret into shards kept in different places: two by default, both required, or any number with `--shards` and `--required`. Every shard records whether hardware randomness made it, and `openxor unscramble` says so.
 - One program for macOS, Windows and Linux. No network code, checked for every system openxor is built for; no accounts, no telemetry.
 - Go packages for use in other programs: `mac`, `message`, `shard` and `vault`.
 
 ## Planned features
 
-- Shards made from hardware randomness, like pads.
 - One static binary for each system, built reproducibly, with signed build provenance.
 
 ## Why it exists
@@ -68,9 +67,9 @@ The website's [how it works](https://openxor.com/how) page shows each step in di
 | `openxor send` | scramble a message or file for a contact |
 | `openxor receive` | check, unscramble, then erase those pad bytes |
 | `openxor status` | how much pad is left for each contact |
-| `openxor scramble FILE` | turn a file, folder or typed secret into shards: two by default, both required |
+| `openxor scramble FILE` | turn a file, folder or typed secret into shards made from hardware randomness: two by default, both required. A typed secret or a small file takes a moment; for a big file, openxor says how long it will take before it starts. --rng PATH adds a USB generator; --standard-randomness allows shards without hardware randomness, labelled not P = NP-proof |
 | `openxor scramble FILE --shards 3 --required 2` | three shards, any two rebuild the file |
-| `openxor unscramble SHARD...` | rebuild a file, folder or typed secret from enough of its shards |
+| `openxor unscramble SHARD...` | rebuild a file, folder or typed secret from enough of its shards, and show whether they are labelled as made from hardware randomness |
 | `openxor selftest` | check that openxor works on this computer: the published results, messages, vaults and erasing, the randomness health tests, the hardware randomness it finds and how fast it is (--rng PATH checks a USB generator), and how long unlocking takes |
 | `openxor selftest --harder` | the same, but time unlocking with the --harder settings; run it on both computers before generating a pair of vaults with --harder |
 | `openxor forget NAME` | erase a contact's pads for good |
@@ -151,15 +150,16 @@ The script uses the exact Go version named in `go.mod` (Go downloads it first if
 | `mac/` | the one-time MAC (white paper section 4.2) |
 | `message/` | the message format and its `oxr:` and block encodings (section 7) |
 | `vault/` | the locked vault file holding contacts and pads (sections 6, 8 and 9) |
-| `shard/` | threshold secret sharing and the shard file format, for `scramble` and `unscramble` (sections 4.3 and 10) |
+| `shard/` | threshold secret sharing and the shard file format, for `scramble` and `unscramble` (sections 4.3 and 10), with its test vectors in `shard/testdata/vectors.json` (appendix A.4) |
 | `internal/cli/` | the commands, the interactive menu and the emergency wipe |
 | `internal/hwrand/` | hardware randomness: timing jitter, the processor's noise instruction and USB generators, their health tests, the Toeplitz extractor and the mixing (white paper section 5) |
-| `internal/entropy/` | the NIST SP 800-90B health tests and min-entropy estimates, used on all randomness, including the standard randomness that `openxor scramble` uses |
-| `internal/vectors/` | the published test vectors (white paper appendix A) and the test pad they are made from |
+| `internal/entropy/` | the NIST SP 800-90B health tests and min-entropy estimates, used on all randomness, the computer's standard randomness included |
+| `internal/vectors/` | the published test vectors for the one-time MAC and the message format (white paper appendix A) and the test pad they are made from |
 | `internal/words/` | the EFF long word list, for pickup codes and the emergency wipe's three words |
 | `internal/pad/` | one-time pad primitives (XOR so far) |
 | `docs/whitepaper.md` | the white paper: the design in full |
 | `scripts/check_vectors.py` | checks the test vectors with a second implementation, written in Python from the white paper alone |
+| `scripts/check_shard_vectors.py` | checks the shard test vectors with a second implementation, in Python, recomputing every byte of every shard and rebuilding from every combination of shards |
 | `scripts/check_extractor.py` | checks the extractor's known answers with a second implementation, in Python |
 | `.github/workflows/test.yml` | tests on macOS, Windows and Linux, x64 and ARM, on every push |
 | `.github/workflows/release.yml` | builds each release on Linux, macOS and Windows, checks the files are identical, and makes a draft GitHub release, only for a tagged commit on main whose tests passed |
@@ -171,7 +171,7 @@ The script uses the exact Go version named in `go.mod` (Go downloads it first if
 
 ## Development
 
-Tests run on GitHub Actions on six machines: macOS (Apple silicon and Intel), Windows (x64 and ARM) and Linux (x64 and ARM), plus a cross-build of every release target and a check that no networking package is built into openxor for any of them. On each machine, a "Hardware randomness" step logs the sources it finds, their estimates and their speed. A separate job checks the published test vectors and the extractor's known answers with second implementations, written in Python. Nothing needs to run on your own machine.
+Tests run on GitHub Actions on six machines: macOS (Apple silicon and Intel), Windows (x64 and ARM) and Linux (x64 and ARM), plus a cross-build of every release target and a check that no networking package is built into openxor for any of them. On each machine, a "Hardware randomness" step logs the sources it finds, their estimates and their speed. A separate job checks the published test vectors, for messages and for shards, and the extractor's known answers with second implementations, written in Python. Nothing needs to run on your own machine.
 
 The Go module path is `openxor.com`. The website tells Go where the code lives: `scripts/build_site.py` adds a `go-import` line to the home page and writes a small page for every public Go package, and CI checks both the live pages and a real `go install` on every push.
 

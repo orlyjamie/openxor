@@ -3,9 +3,10 @@
 // Package shard scrambles a file, a folder or a typed secret into shards to
 // keep in different places. Any k of the n shards rebuild it, and any k − 1
 // reveal nothing about it, however much computing power is used on them,
-// provided the randomness Scramble is given is truly unpredictable. Randomness
-// from a deterministic generator, such as the operating system's, is only as
-// strong as that generator (white paper section 5).
+// provided the random coefficients Scramble is given are truly unpredictable.
+// Coefficients from a deterministic generator, such as the operating system's,
+// are only as strong as that generator (white paper section 5), so openxor
+// makes them from hardware randomness, as it makes pads.
 //
 // It uses threshold secret sharing (Shamir 1979) over GF(2^8). Every byte is
 // shared on its own with a fresh random polynomial of degree k − 1 whose
@@ -37,20 +38,29 @@
 // shards of exactly the same size. Unscramble checks the fingerprint, so it
 // knows whether the shards it was given fit together.
 //
+// Each byte of the block needs k − 1 random coefficients, so Scramble reads
+// (k − 1) · L random bytes in all (see Need and Split).
+//
 // # Shard files
 //
 // Each shard file has a readable header, the shard bytes and a checksum:
 //
 //	offset    size  field
 //	0         4     magic "OXS1"
-//	4         1     format version, 1
-//	5         1     k: how many shards rebuild the secret
-//	6         1     n: how many shards were made
-//	7         1     this shard's number, 1 to n
-//	8         16    set ID: random, the same in every shard of one scramble
-//	24        8     L, little-endian
-//	32        L     the shard bytes
-//	32+L      32    checksum: SHA-256 of everything before it
+//	4         1     format version, 2
+//	5         1     flags: bit 0 set if the shards were made from hardware
+//	                randomness; the other bits are 0
+//	6         1     k: how many shards rebuild the secret
+//	7         1     n: how many shards were made
+//	8         1     this shard's number, 1 to n
+//	9         16    set ID: random, the same in every shard of one scramble
+//	25        8     L, little-endian
+//	33        L     the shard bytes
+//	33+L      32    checksum: SHA-256 of everything before it
+//
+// Format version 1, from before openxor's first release, had no flags byte:
+// its header was 32 bytes, with k at offset 5. This package reads only
+// version 2.
 //
 // The checksum catches accidental damage, such as a failing drive. It does not
 // stop deliberate changes, because anyone can compute it again. Detecting a
@@ -59,7 +69,16 @@
 // block catches changes made by someone who does not know what was scrambled,
 // but that check is computational.
 //
-// See sections 4.3 and 10 of the openxor white paper
+// # The hardware randomness label
+//
+// The flags byte records what the caller of Scramble said about the
+// randomness (Randomness.Hardware): Scramble can't tell hardware randomness
+// from any other. Whoever holds a shard can change the byte and compute the
+// checksum again, so the label is information for whoever rebuilds the
+// secret, not protection. Unscramble refuses shards of one set whose labels
+// disagree, as it does shards that disagree about k or n.
+//
+// See sections 4.3 and 10 and appendix A of the openxor white paper
 // (https://openxor.com/whitepaper).
 package shard
 
@@ -84,10 +103,10 @@ const MaxShards = 255
 const MaxNameLen = 255
 
 // Version is the shard file format version this package writes and reads.
-const Version = 1
+const Version = 2
 
 // HeaderSize is the size of a shard file's readable header.
-const HeaderSize = 32
+const HeaderSize = 33
 
 // SumSize is the size of the checksum at the end of a shard file, and of the
 // fingerprint at the end of the shared block.
@@ -98,6 +117,10 @@ const SumSize = sha256.Size
 const MinLength = 4096
 
 const magic = "OXS1"
+
+// flagHardware is the bit of a shard file's flags byte that says the shards
+// were made from hardware randomness.
+const flagHardware = 0x01
 
 // fixedLen is the length of the shared block's fields other than the name,
 // the content and the zero bytes: kind, name length, content length and
@@ -135,7 +158,25 @@ type Shard struct {
 	Required int      // k: how many shards rebuild the secret
 	Total    int      // n: how many shards were made
 	Number   int      // this shard's number, 1 to Total
+	Hardware bool     // the label: made from hardware randomness, as Scramble was told
 	Data     []byte   // the shard bytes
+}
+
+// Randomness is where Scramble gets its random bytes.
+type Randomness struct {
+	// Set is read for the 16-byte set ID. The set ID is in every shard's
+	// header for anyone to see, so it only has to differ between scrambles.
+	Set io.Reader
+
+	// Coefficients is read for the sharing polynomials' random
+	// coefficients, Need bytes in the order Split reads them. The shards'
+	// secrecy rests on these alone, so they must be truly unpredictable.
+	Coefficients io.Reader
+
+	// Hardware is recorded in every shard, as its label. Set it only if
+	// every coefficient byte includes hardware randomness: Scramble can't
+	// tell.
+	Hardware bool
 }
 
 // ErrSettings is returned for numbers of shards out of range: at least 2 must
@@ -152,9 +193,25 @@ var ErrKind = errors.New("shard: unknown kind of secret")
 // ErrNotShard is returned by Parse for data that is not an openxor shard.
 var ErrNotShard = errors.New("shard: not an openxor shard")
 
-// ErrVersion is returned by Parse for a shard written in a format version
-// this package does not read.
+// ErrVersion is matched, with errors.Is, by the *VersionError that Parse
+// returns for a shard written in a format version this package does not read.
 var ErrVersion = errors.New("shard: unsupported shard format version")
+
+// VersionError is returned by Parse for a shard written in a format version
+// this package does not read: an older one, from before openxor's first
+// release, or a newer one. errors.Is(err, ErrVersion) reports true for it.
+type VersionError struct {
+	Version int // the shard's format version
+}
+
+func (e *VersionError) Error() string {
+	return fmt.Sprintf("shard: the shard is in format version %d, and this package reads only version %d", e.Version, Version)
+}
+
+// Is reports whether target is ErrVersion.
+func (e *VersionError) Is(target error) bool {
+	return target == ErrVersion
+}
 
 // ErrDamaged is returned by Parse for a shard whose checksum does not match,
 // or whose header could not have been written by MarshalBinary.
@@ -202,8 +259,8 @@ func (e *MixedError) Error() string {
 
 // ConflictError is returned by Unscramble when two shards of the same set
 // disagree: they have the same number but different bytes, or different
-// settings. At least one of them was changed after it was made. First and
-// Other are positions in the shards it was given.
+// settings or labels. At least one of them was changed after it was made.
+// First and Other are positions in the shards it was given.
 type ConflictError struct {
 	First, Other int
 }
@@ -302,9 +359,17 @@ func checkSettings(required, total int) error {
 
 // Split shares secret among total shares so that any required of them rebuild
 // it with Combine, and fewer reveal nothing about it. Share i, counting from
-// 0, is the value at x = i + 1, which Scramble calls shard number i + 1. The
-// polynomials' random coefficients are read from rand, which should be
-// crypto/rand.Reader.
+// 0, is the value at x = i + 1, which Scramble calls shard number i + 1.
+//
+// The polynomials' random coefficients are read from rand, which must be truly
+// unpredictable, (required − 1) bytes for each byte of secret. They are read
+// for 65,536 bytes of secret at a time: for a chunk of m bytes, first the m
+// coefficients of x, one for each byte of the chunk in order, then the m of
+// x^2, and so on up to x^(required − 1). So byte b of share i is
+//
+//	secret[b] + c1·x + c2·x^2 + … + c(required−1)·x^(required − 1)
+//
+// in GF(2^8), with x = i + 1 and cj the coefficient of x^j for byte b.
 func Split(secret []byte, required, total int, rand io.Reader) ([][]byte, error) {
 	if err := checkSettings(required, total); err != nil {
 		return nil, err
@@ -332,6 +397,9 @@ func Split(secret []byte, required, total int, rand io.Reader) ([][]byte, error)
 		m := stop - start
 		c := coeffs[:(required-1)*m]
 		if _, err := io.ReadFull(rand, c); err != nil {
+			for _, share := range shares {
+				clear(share)
+			}
 			return nil, err
 		}
 		for i, share := range shares {
@@ -415,6 +483,19 @@ func padme(n int) int {
 // blockLen returns the length of the shared block for fields of n bytes.
 func blockLen(n int) int {
 	return max(MinLength, (padme(n)+15)&^15)
+}
+
+// Need returns how many random bytes Scramble reads from
+// Randomness.Coefficients to scramble s into shards, any required of which
+// rebuild it: required − 1 for each byte of the shared block.
+func Need(s Secret, required int) (int, error) {
+	if required < 2 || required > MaxShards {
+		return 0, ErrSettings
+	}
+	if err := checkSecret(s); err != nil {
+		return 0, err
+	}
+	return (required - 1) * blockLen(fixedLen+len(s.Name)+len(s.Content)), nil
 }
 
 // encode lays out s as the block that Scramble shares.
@@ -585,16 +666,20 @@ func verify(shards []Shard, plain []byte) error {
 }
 
 // Scramble turns s into total shards, any required of which rebuild it with
-// Unscramble. Randomness for the set ID and the sharing polynomials is read
-// from rand, which should be crypto/rand.Reader or something at least as
-// unpredictable.
+// Unscramble. It reads the set ID from r.Set, then Need(s, required) bytes
+// from r.Coefficients for the sharing polynomials (see Split), and labels
+// every shard with r.Hardware. If reading fails, Scramble returns that error
+// and no shards.
 //
 // Before returning, Scramble checks that every combination of required shards
 // rebuilds the secret, as Checks describes, comparing each rebuild with the
 // original. It returns ErrCheck if any differs.
-func Scramble(s Secret, required, total int, rand io.Reader) ([]Shard, error) {
+func Scramble(s Secret, required, total int, r Randomness) ([]Shard, error) {
 	if err := checkSettings(required, total); err != nil {
 		return nil, err
+	}
+	if r.Set == nil || r.Coefficients == nil {
+		return nil, errors.New("shard: Scramble needs a reader for the set ID and one for the coefficients")
 	}
 	plain, err := encode(s)
 	if err != nil {
@@ -602,18 +687,21 @@ func Scramble(s Secret, required, total int, rand io.Reader) ([]Shard, error) {
 	}
 	defer clear(plain)
 	var set [16]byte
-	if _, err := io.ReadFull(rand, set[:]); err != nil {
+	if _, err := io.ReadFull(r.Set, set[:]); err != nil {
 		return nil, err
 	}
-	data, err := Split(plain, required, total, rand)
+	data, err := Split(plain, required, total, r.Coefficients)
 	if err != nil {
 		return nil, err
 	}
 	shards := make([]Shard, total)
 	for i := range shards {
-		shards[i] = Shard{Set: set, Required: required, Total: total, Number: i + 1, Data: data[i]}
+		shards[i] = Shard{Set: set, Required: required, Total: total, Number: i + 1, Hardware: r.Hardware, Data: data[i]}
 	}
 	if err := verify(shards, plain); err != nil {
+		for _, d := range data {
+			clear(d)
+		}
 		return nil, err
 	}
 	return shards, nil
@@ -667,7 +755,9 @@ func misfits(shards []Shard, picked, use []int) []int {
 // It then checks every other shard given against the rebuilt secret, and
 // returns the positions in shards of any that do not fit: they were changed
 // after they were made, and the secret was rebuilt without them. The same
-// shard given twice counts once.
+// shard given twice counts once. Shards whose labels (Shard.Hardware)
+// disagree are refused with a *ConflictError, so when Unscramble succeeds,
+// every shard given has the same label.
 func Unscramble(shards []Shard) (Secret, []int, error) {
 	if len(shards) == 0 {
 		return Secret{}, nil, &TooFewError{}
@@ -684,7 +774,7 @@ func Unscramble(shards []Shard) (Secret, []int, error) {
 		if s.Set != first.Set {
 			return Secret{}, nil, &MixedError{First: 0, Other: i}
 		}
-		if s.Required != first.Required || s.Total != first.Total || len(s.Data) != len(first.Data) {
+		if s.Required != first.Required || s.Total != first.Total || s.Hardware != first.Hardware || len(s.Data) != len(first.Data) {
 			return Secret{}, nil, &ConflictError{First: 0, Other: i}
 		}
 		if j, ok := seen[s.Number]; ok {
@@ -732,11 +822,14 @@ func (s Shard) MarshalBinary() ([]byte, error) {
 	b := make([]byte, HeaderSize+n+SumSize)
 	copy(b, magic)
 	b[4] = Version
-	b[5] = byte(s.Required)
-	b[6] = byte(s.Total)
-	b[7] = byte(s.Number)
-	copy(b[8:24], s.Set[:])
-	binary.LittleEndian.PutUint64(b[24:32], uint64(n))
+	if s.Hardware {
+		b[5] = flagHardware
+	}
+	b[6] = byte(s.Required)
+	b[7] = byte(s.Total)
+	b[8] = byte(s.Number)
+	copy(b[9:25], s.Set[:])
+	binary.LittleEndian.PutUint64(b[25:33], uint64(n))
 	copy(b[HeaderSize:], s.Data)
 	end := HeaderSize + n
 	sum := sha256.Sum256(b[:end])
@@ -745,7 +838,7 @@ func (s Shard) MarshalBinary() ([]byte, error) {
 }
 
 // Parse reads a shard file written by MarshalBinary. It returns ErrNotShard if
-// b is not a shard file at all, ErrVersion if it is a format version this
+// b is not a shard file at all, a *VersionError if it is a format version this
 // package does not read, and ErrDamaged if it was damaged after it was made.
 func Parse(b []byte) (Shard, error) {
 	if len(b) < len(magic) || string(b[:len(magic)]) != magic {
@@ -755,22 +848,23 @@ func Parse(b []byte) (Shard, error) {
 		return Shard{}, ErrDamaged
 	}
 	if b[4] != Version {
-		return Shard{}, ErrVersion
+		return Shard{}, &VersionError{Version: int(b[4])}
 	}
 	end := len(b) - SumSize
 	n := end - HeaderSize
-	if binary.LittleEndian.Uint64(b[24:32]) != uint64(n) {
+	if binary.LittleEndian.Uint64(b[25:33]) != uint64(n) {
 		return Shard{}, ErrDamaged
 	}
 	sum := sha256.Sum256(b[:end])
 	if subtle.ConstantTimeCompare(sum[:], b[end:]) != 1 {
 		return Shard{}, ErrDamaged
 	}
-	s := Shard{Required: int(b[5]), Total: int(b[6]), Number: int(b[7])}
-	if checkSettings(s.Required, s.Total) != nil || s.Number < 1 || s.Number > s.Total {
+	flags := b[5]
+	s := Shard{Required: int(b[6]), Total: int(b[7]), Number: int(b[8]), Hardware: flags&flagHardware != 0}
+	if flags&^flagHardware != 0 || checkSettings(s.Required, s.Total) != nil || s.Number < 1 || s.Number > s.Total {
 		return Shard{}, ErrDamaged
 	}
-	copy(s.Set[:], b[8:24])
+	copy(s.Set[:], b[9:25])
 	s.Data = bytes.Clone(b[HeaderSize:end])
 	return s, nil
 }

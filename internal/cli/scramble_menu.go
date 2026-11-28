@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"openxor.com/shard"
 )
@@ -46,7 +47,55 @@ func (m *menu) scramble() error {
 	if err != nil {
 		return err
 	}
-	return scrambleTo(path, k, n, out, m.stdin, m.stdout, m.stderr)
+	return scrambleJob{path: path, k: k, n: n, outDir: out, menu: m}.run(m.stdin, m.stdout, m.stderr)
+}
+
+// shardsWithoutHardware asks, when openxor finds no hardware randomness,
+// whether to make the shards of s from the standard randomness alone. It
+// returns errBack if not.
+func (m *menu) shardsWithoutHardware(s shard.Secret) error {
+	text := "openxor found no hardware randomness here that it can use. Shards made from this computer's " +
+		"standard randomness alone aren't P = NP-proof: " + seedRisk(secretLabel(s)) + ". To use a USB random " +
+		"number generator, quit and run openxor scramble with --rng."
+	i, err := choose(m.c, m.stderr, strings.Join(wrap(text, 78), "\n"), []string{
+		"make them anyway, labelled \"standard randomness: not P = NP-proof\"",
+		"go back",
+	})
+	if err != nil {
+		return err
+	}
+	if i == 1 {
+		return errBack
+	}
+	return nil
+}
+
+// waitForShards asks, when making the need bytes of hardware randomness for
+// the shards of s will take wait, whether to wait, to use the standard
+// randomness instead, or to make nothing. It returns the randomness to use,
+// or errBack.
+func (m *menu) waitForShards(s shard.Secret, need int, wait time.Duration, rnd padRandomness) (padRandomness, error) {
+	standard := padRandomness{speed: standardSpeed}
+	text := fmt.Sprintf("Making P = NP-proof shards of %s takes %s here. This computer's standard randomness "+
+		"would take %s, but shards made from it alone aren't P = NP-proof: %s.",
+		secretLabel(s), roughly(wait), roughly(standard.makes(uint64(need))), seedRisk(secretLabel(s)))
+	i, err := choose(m.c, m.stderr, strings.Join(wrap(text, 78), "\n"), []string{
+		"wait " + roughly(wait) + " for P = NP-proof shards",
+		"use the standard randomness instead, labelled \"standard randomness: not P = NP-proof\"",
+		"cancel, and make nothing",
+	})
+	switch {
+	case err != nil:
+		return rnd, err
+	case i == 1:
+		fmt.Fprintln(m.stderr, "These shards will come from this computer's standard randomness alone, labelled")
+		fmt.Fprintln(m.stderr, "\"standard randomness: not P = NP-proof\".")
+		return standard, nil
+	case i == 2:
+		fmt.Fprintf(m.stderr, "Cancelled. No shards were made, and %s.\n", untouched(s))
+		return rnd, errBack
+	}
+	return rnd, nil
 }
 
 // askShardNumbers asks how many shards to make and how many of them it should
@@ -141,7 +190,7 @@ func (m *menu) unscramble() error {
 			return err
 		}
 	}
-	return saveRebuilt(secret, shards[0].Required, out, m.stdout, m.stderr)
+	return saveRebuilt(secret, shards[0], out, m.stdout, m.stderr)
 }
 
 // askShards asks for shard files, one or several at a time, until it has as
@@ -201,7 +250,7 @@ func (m *menu) askShards() ([]shard.Shard, []string, int, error) {
 // sameShard reports whether shards already holds a shard identical to s.
 func sameShard(shards []shard.Shard, s shard.Shard) bool {
 	for _, t := range shards {
-		if t.Number == s.Number && t.Required == s.Required && t.Total == s.Total && bytes.Equal(t.Data, s.Data) {
+		if t.Number == s.Number && t.Required == s.Required && t.Total == s.Total && t.Hardware == s.Hardware && bytes.Equal(t.Data, s.Data) {
 			return true
 		}
 	}

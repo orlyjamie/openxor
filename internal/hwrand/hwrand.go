@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package hwrand collects hardware randomness for openxor's pads: physical
-// noise that no algorithm can recompute, which is what makes a pad
-// P = NP-proof (white paper section 5). The operating system's generator
-// stretches a short secret seed, so a fast P = NP method could solve for the
-// seed from known plaintext and rebuild the pad; noise that was never
-// computed from anything cannot be rebuilt that way.
+// Package hwrand collects hardware randomness for openxor's pads and shards:
+// physical noise that no algorithm can recompute, which is what makes a pad,
+// or a set of shards, P = NP-proof (white paper sections 5 and 10). The
+// operating system's generator stretches a short secret seed, so a fast
+// P = NP method could solve for the seed from known plaintext and rebuild the
+// pad; noise that was never computed from anything cannot be rebuilt that way.
 //
 // # Sources
 //

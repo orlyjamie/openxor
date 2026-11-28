@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"openxor.com/internal/hwrand"
 	"openxor.com/message"
@@ -514,8 +515,9 @@ func TestGenerateWithDevice(t *testing.T) {
 	}
 }
 
-// TestRealHardware runs selftest and generate with this computer's real
-// hardware randomness, so the test log shows what each machine has.
+// TestRealHardware runs selftest, generate and scramble with this computer's
+// real hardware randomness, so the test log shows what each machine has and
+// how long scrambling takes.
 func TestRealHardware(t *testing.T) {
 	useHardware(t, realHardware)
 	mixSpeed = realMixSpeed
@@ -534,6 +536,25 @@ func TestRealHardware(t *testing.T) {
 	}
 	if out, _, _ := run(t, "", "status", "--vault", filepath.Join(dir, "jamie.oxv"), "--password-file", pw); !strings.Contains(out, "sam: 16.0 KB") || strings.Contains(out, "standard randomness") {
 		t.Errorf("pads made with hardware randomness should have no warning:\n%s", out)
+	}
+
+	// A typed secret should take no longer than the start-up check.
+	for _, kn := range [][2]string{{"2", "2"}, {"5", "3"}} {
+		start := time.Now()
+		folder := makeFolder(t, filepath.Join(dir, "typed-"+kn[1]+"-of-"+kn[0]))
+		_, errOut, code := runScript(t, newScript("Hasta la vista, baby", "Hasta la vista, baby"),
+			"scramble", "--shards", kn[0], "--required", kn[1], "--out", folder)
+		t.Logf("openxor scramble, a typed secret, %s of %s: exit code %d after %s\n%s", kn[1], kn[0], code, took(time.Since(start)), errOut)
+		if code != 0 || !strings.Contains(flat(errOut), "so these shards are P = NP-proof.") {
+			t.Fatalf("scramble a typed secret: code %d", code)
+		}
+	}
+	file := writeFile(t, dir, "test.bin", randomText(t, 128<<10))
+	start := time.Now()
+	_, errOut, code = run(t, "", "scramble", file, "--out", makeFolder(t, filepath.Join(dir, "file")))
+	t.Logf("openxor scramble, a 128 KB file, 2 of 2: exit code %d after %s\n%s", code, took(time.Since(start)), errOut)
+	if code != 0 || !strings.Contains(flat(errOut), "so these shards are P = NP-proof.") {
+		t.Fatalf("scramble a file: code %d", code)
 	}
 }
 

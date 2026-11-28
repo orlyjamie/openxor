@@ -12,6 +12,10 @@ import (
 	"testing"
 )
 
+// std is the operating system's randomness, for both the set ID and the
+// coefficients.
+var std = Randomness{Set: rand.Reader, Coefficients: rand.Reader}
+
 func random(t testing.TB, n int) []byte {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
@@ -187,7 +191,7 @@ func TestSettings(t *testing.T) {
 		if _, err := Split([]byte("x"), kn[0], kn[1], rand.Reader); !errors.Is(err, ErrSettings) {
 			t.Errorf("Split with %d of %d: got %v, want ErrSettings", kn[0], kn[1], err)
 		}
-		if _, err := Scramble(Secret{Kind: Text, Content: []byte("x")}, kn[0], kn[1], rand.Reader); !errors.Is(err, ErrSettings) {
+		if _, err := Scramble(Secret{Kind: Text, Content: []byte("x")}, kn[0], kn[1], std); !errors.Is(err, ErrSettings) {
 			t.Errorf("Scramble with %d of %d: got %v, want ErrSettings", kn[0], kn[1], err)
 		}
 	}
@@ -210,7 +214,7 @@ func TestSettings(t *testing.T) {
 
 func scramble(t *testing.T, s Secret, k, n int) []Shard {
 	t.Helper()
-	shards, err := Scramble(s, k, n, rand.Reader)
+	shards, err := Scramble(s, k, n, std)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,10 +345,14 @@ func TestEveryDamageIsDetected(t *testing.T) {
 			t.Fatalf("Parse(%q): got %v, want ErrNotShard", other, err)
 		}
 	}
-	newer := bytes.Clone(b)
-	newer[4] = Version + 1
-	if _, err := Parse(newer); !errors.Is(err, ErrVersion) {
-		t.Fatalf("version %d: got %v, want ErrVersion", Version+1, err)
+	for _, version := range []int{1, Version + 1} {
+		other := bytes.Clone(b)
+		other[4] = byte(version)
+		_, err := Parse(other)
+		var v *VersionError
+		if !errors.Is(err, ErrVersion) || !errors.As(err, &v) || v.Version != version {
+			t.Fatalf("version %d: got %v, want a VersionError for version %d", version, err, version)
+		}
 	}
 }
 
@@ -361,10 +369,11 @@ func TestImpossibleHeadersAreDamaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Byte 5 is the flags, then k, n and the shard's number.
 	for _, change := range []struct {
 		at  int
 		val byte
-	}{{5, 1}, {5, 4}, {6, 1}, {7, 0}, {7, 4}} {
+	}{{5, 2}, {5, 0x81}, {6, 1}, {6, 4}, {7, 1}, {8, 0}, {8, 4}} {
 		bad := bytes.Clone(b)
 		bad[change.at] = change.val
 		reseal(bad)
@@ -555,14 +564,14 @@ func TestNames(t *testing.T) {
 		if ValidName(name) {
 			t.Errorf("ValidName(%q) = true", name)
 		}
-		if _, err := Scramble(Secret{Kind: File, Name: name, Content: []byte("x")}, 2, 2, rand.Reader); !errors.Is(err, ErrName) {
+		if _, err := Scramble(Secret{Kind: File, Name: name, Content: []byte("x")}, 2, 2, std); !errors.Is(err, ErrName) {
 			t.Errorf("Scramble with name %q: got %v, want ErrName", name, err)
 		}
 	}
-	if _, err := Scramble(Secret{Kind: Text, Name: "text has no name"}, 2, 2, rand.Reader); !errors.Is(err, ErrName) {
+	if _, err := Scramble(Secret{Kind: Text, Name: "text has no name"}, 2, 2, std); !errors.Is(err, ErrName) {
 		t.Errorf("text with a name: got %v, want ErrName", err)
 	}
-	if _, err := Scramble(Secret{Kind: 9, Name: "x"}, 2, 2, rand.Reader); !errors.Is(err, ErrKind) {
+	if _, err := Scramble(Secret{Kind: 9, Name: "x"}, 2, 2, std); !errors.Is(err, ErrKind) {
 		t.Errorf("unknown kind: got %v, want ErrKind", err)
 	}
 }
@@ -606,7 +615,7 @@ func FuzzParse(f *testing.F) {
 	// of an input's size, and real shards are at least 4 KB.
 	for _, s := range []Shard{
 		{Required: 2, Total: 3, Number: 1, Data: []byte("abcd")},
-		{Required: 255, Total: 255, Number: 255},
+		{Required: 255, Total: 255, Number: 255, Hardware: true},
 	} {
 		b, err := s.MarshalBinary()
 		if err != nil {

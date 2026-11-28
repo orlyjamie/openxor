@@ -106,12 +106,13 @@ func cmdSelftest(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 }
 
 // wrap breaks text into lines of at most width characters, at spaces, and
-// keeps the line breaks it already has.
+// keeps the line breaks it already has. It never breaks a line inside
+// "P = NP".
 func wrap(text string, width int) []string {
 	var lines []string
 	for _, para := range strings.Split(text, "\n") {
 		line := ""
-		for _, word := range strings.Fields(para) {
+		for _, word := range wordsOf(para) {
 			switch {
 			case line == "":
 				line = word
@@ -125,6 +126,22 @@ func wrap(text string, width int) []string {
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+// wordsOf splits text at spaces, but keeps "P = NP" and what follows it,
+// such as "P = NP-proof", together as one word.
+func wordsOf(text string) []string {
+	f := strings.Fields(text)
+	var out []string
+	for i := 0; i < len(f); i++ {
+		if f[i] == "P" && i+2 < len(f) && f[i+1] == "=" && strings.HasPrefix(f[i+2], "NP") {
+			out = append(out, f[i]+" = "+f[i+2])
+			i += 2
+			continue
+		}
+		out = append(out, f[i])
+	}
+	return out
 }
 
 // knownResults checks the one-time MAC and the message format against the
@@ -371,7 +388,7 @@ func randomness() result {
 		switch {
 		case errors.Is(err, entropy.ErrHealth):
 			return failf("this computer's standard randomness failed a health test, "+
-				"so openxor generate would stop on this computer.\n%s.", healthDetail(err))
+				"so openxor generate and openxor scramble would stop on this computer.\n%s.", healthDetail(err))
 		case err != nil:
 			return failf("couldn't read this computer's standard randomness: %v", err)
 		}
@@ -380,8 +397,8 @@ func randomness() result {
 		"NIST SP 800-90B (repetition count and adaptive proportion), which also caught a stuck "+
 		"source and a repeating one, as they should.\n"+
 		"These tests catch randomness that has broken down. They can't show that it is "+
-		"unpredictable, so pads made from it alone are labelled \"standard randomness: not P = NP-proof\"; "+
-		"openxor generate mixes in hardware randomness (the next check) to avoid that.",
+		"unpredictable, so pads and shards made from it alone are labelled \"standard randomness: not P = NP-proof\"; "+
+		"openxor generate and openxor scramble mix in hardware randomness (the next check) to avoid that.",
 		humanSize(healthBytes))
 }
 
@@ -412,13 +429,13 @@ func hardwareRandomness(device string) result {
 		return failf("the USB random number generator can't be used. Check that it's plugged in and "+
 			"that the path is right.\n%s", list)
 	case len(passed) == 0:
-		return failf("openxor found no hardware randomness here that it can use, so pads made here "+
-			"can't be P = NP-proof: openxor generate makes them only with --standard-randomness, "+
+		return failf("openxor found no hardware randomness here that it can use, so pads and shards made here "+
+			"can't be P = NP-proof: openxor generate and openxor scramble make them only with --standard-randomness, "+
 			"labelled \"standard randomness: not P = NP-proof\". A USB random number generator would "+
 			"fix this; check one with openxor selftest --rng PATH.\n%s", list)
 	}
-	return passf("openxor found %s of hardware randomness, and openxor generate mixes %s with this computer's standard "+
-		"randomness, at about %s per second, so pads made here are P = NP-proof.\n%s",
+	return passf("openxor found %s of hardware randomness, and openxor generate and openxor scramble mix %s with this "+
+		"computer's standard randomness, at about %s per second, so pads and shards made here are P = NP-proof.\n%s",
 		count(len(passed), "source"), pick(len(passed) == 1, "it", "them"), humanSize(uint64(mixSpeed(passed))), list)
 }
 

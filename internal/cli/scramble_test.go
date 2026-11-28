@@ -86,7 +86,7 @@ func TestScrambleAndUnscrambleAFile(t *testing.T) {
 	for _, says := range []string{
 		"Saved 2 shards",
 		"Both are needed to rebuild taxes.pdf",
-		"Randomness: this computer's standard generator, so these shards are not yet\n  P = NP-proof.",
+		"Randomness: test noise, mixed with this computer's standard generator, so these shards are P = NP-proof.",
 		"from the 2 shards",
 		"Keep each shard in a different place",
 		"same cloud account",
@@ -95,7 +95,7 @@ func TestScrambleAndUnscrambleAFile(t *testing.T) {
 		"no password",
 		"openxor unscramble taxes.pdf.shard-1-of-2.oxs taxes.pdf.shard-2-of-2.oxs",
 	} {
-		if !strings.Contains(errOut, says) {
+		if !strings.Contains(flat(errOut), says) {
 			t.Errorf("scramble should say %q:\n%s", says, errOut)
 		}
 	}
@@ -123,7 +123,7 @@ func TestScrambleAndUnscrambleAFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, errOut, code = run(t, "", "unscramble", renamed, names[0], "--out", restored)
-	if code != 0 || !strings.Contains(errOut, "Rebuilt taxes.pdf") {
+	if code != 0 || !strings.Contains(errOut, "Rebuilt taxes.pdf") || !strings.Contains(errOut, `The shards are labelled "made from hardware randomness: P = NP-proof".`) {
 		t.Fatalf("unscramble: code %d, %s", code, errOut)
 	}
 	t.Logf("unscramble printed:\n%s", errOut)
@@ -306,7 +306,7 @@ func TestScrambleAFolder(t *testing.T) {
 // writeShards scrambles s and saves the shards in dir, returning their paths.
 func writeShards(t *testing.T, dir string, s shard.Secret, k, n int) []string {
 	t.Helper()
-	shards, err := shard.Scramble(s, k, n, rand.Reader)
+	shards, err := shard.Scramble(s, k, n, shard.Randomness{Set: rand.Reader, Coefficients: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,8 +546,12 @@ func TestScrambleBrokenRandomness(t *testing.T) {
 	dir := t.TempDir()
 	file := writeFile(t, dir, "taxes.pdf", "1040")
 	_, errOut, code := run(t, "", "scramble", file, "--out", dir)
-	if code != 1 || !strings.Contains(errOut, "failed a health test, so openxor stopped before saving any shards") {
-		t.Fatalf("broken randomness: code %d\n%s", code, errOut)
+	for _, want := range []string{"stopped: the randomness failed a health test, so openxor didn't finish the shards.",
+		"This computer's standard randomness failed a health test: the byte 0x00 came",
+		"No shard files were saved, and taxes.pdf is untouched."} {
+		if code != 1 || !strings.Contains(flat(errOut), want) {
+			t.Errorf("broken randomness: code %d, and the error should say %q\n%s", code, want, errOut)
+		}
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Fatalf("shards were saved with broken randomness: %v", entries)
