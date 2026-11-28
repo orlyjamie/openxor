@@ -335,7 +335,7 @@ const STEPS = [
   { title: "Generate a pair of vaults",
     who: "Jamie",
     text: "Jamie runs openxor, picks “generate a pair of vaults”, types Sam's name and chooses a password. openxor writes the same random pads to both drives, checks them byte for byte, and copies itself onto Sam's drive. Sam's drive gets a pickup code.",
-    notes: ["Nothing is written to the laptop's own disk.", "openxor keeps the laptop awake while it writes.", "The size is automatic: as much pad as this laptop's hardware randomness makes in about 10 minutes. Here that's 13 MB each way, about 94,000 short messages."],
+    notes: ["Nothing is written to the laptop's own disk.", "Keep the laptop plugged in and awake while it writes.", "The size is automatic: as much pad as this laptop's hardware randomness makes in about 10 minutes. Here that's 13 MB each way, about 94,000 short messages."],
     run: async a => {
       a.who("Jamie");
       await a.cmd("openxor");
