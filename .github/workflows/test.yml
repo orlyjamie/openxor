@@ -82,11 +82,15 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      # Checked for every target, because some files are built only on macOS or only on Windows.
       - name: No networking code
         run: |
-          bad="$(go list -deps ./... | grep -E '^(net|net/.*|crypto/tls)$' || true)"
-          if [ -n "$bad" ]; then echo "openxor must not import networking packages:"; echo "$bad"; exit 1; fi
-          echo "ok  no networking packages anywhere in openxor's dependencies"
+          for target in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64 linux/amd64 linux/arm64; do
+            deps="$(GOOS="${target%/*}" GOARCH="${target#*/}" go list -deps ./...)"
+            bad="$(printf '%s\n' "$deps" | grep -E '^(net|net/.*|crypto/tls)$' || true)"
+            if [ -n "$bad" ]; then echo "openxor must not import networking packages on $target:"; echo "$bad"; exit 1; fi
+            echo "ok  $target: no networking packages anywhere in openxor's dependencies ($(printf '%s\n' "$deps" | wc -l) packages)"
+          done
 
       - name: Build every target
         env:
