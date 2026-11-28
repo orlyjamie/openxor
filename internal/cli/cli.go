@@ -5,7 +5,6 @@ package cli
 
 import (
 	"bytes"
-	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -431,7 +430,7 @@ func makePair(mine *vault.Vault, you, them, themPath string, size uint64, s vaul
 		return err
 	}
 	fmt.Fprintf(stderr, "Writing %s of pad in each direction to both vaults…\n", humanSize(size))
-	if err := vault.MakePair(mine, theirs, them, you, size, size, entropy.NewReader(rand.Reader), 0); err != nil {
+	if err := vault.MakePair(mine, theirs, them, you, size, size, entropy.NewReader(systemRandom), 0); err != nil {
 		theirs.Close()
 		os.Remove(themPath)
 		return err

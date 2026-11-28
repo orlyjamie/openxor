@@ -3,6 +3,9 @@
 package cli
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -65,22 +68,56 @@ func TestSelftestFailures(t *testing.T) {
 		setup func()
 		says  string
 	}{
-		{"broken randomness", func() { selftestRandom = stuck{} }, "✗ Randomness: this computer's standard randomness failed a health test"},
+		{"broken randomness", func() { systemRandom = stuck{} }, "✗ Randomness: this computer's standard randomness failed a health test"},
 		{"slow unlocking", func() { slowUnlock = -time.Nanosecond }, "✗ Unlocking: one unlock with the standard settings"},
 		{"not enough free memory", func() { freeMemory = func() (uint64, uint64) { return 1 << 10, 1 << 30 } }, "than this computer has free right now (1.0 KB)"},
 		{"not enough memory in all", func() { freeMemory = func() (uint64, uint64) { return 0, 1 << 10 } }, "more than half of all this computer's memory (1.0 KB)"},
 	}
 	for _, c := range cases {
-		savedRandom, savedSlow, savedMemory := selftestRandom, slowUnlock, freeMemory
+		savedRandom, savedSlow, savedMemory := systemRandom, slowUnlock, freeMemory
 		c.setup()
 		out, errOut, code := run(t, "", "selftest")
-		selftestRandom, slowUnlock, freeMemory = savedRandom, savedSlow, savedMemory
+		systemRandom, slowUnlock, freeMemory = savedRandom, savedSlow, savedMemory
 		if code != 1 || !strings.Contains(flat(out), c.says) || !strings.Contains(errOut, "1 of 5 checks failed") {
 			t.Errorf("%s: code %d, want 1; the output should say %q\n%s%s", c.name, code, c.says, out, errOut)
 		}
 		if strings.Contains(out, "All 5 checks passed") {
 			t.Errorf("%s: selftest says everything passed:\n%s", c.name, out)
 		}
+	}
+}
+
+// TestGenerateStopsOnBadRandomness checks that openxor generate reads its
+// randomness through the health tests, and that when they fail it stops
+// without recording a contact or leaving the contact's vault behind (white
+// paper section 5).
+func TestGenerateStopsOnBadRandomness(t *testing.T) {
+	dir := t.TempDir()
+	pw := writeFile(t, dir, "jamie.pw", "jamie's long password\n")
+	jamie, sam := filepath.Join(dir, "jamie.oxv"), filepath.Join(dir, "sam.oxv")
+	generate := []string{"generate", "--vault", jamie, "--name", "jamie", "--contact", "sam",
+		"--contact-vault", sam, "--size", "64KB", "--password-file", pw}
+
+	saved := systemRandom
+	systemRandom = stuck{}
+	out, errOut, code := run(t, "", generate...)
+	systemRandom = saved
+	if code != 1 || !strings.Contains(errOut, "failed a health test") {
+		t.Fatalf("generate with broken randomness: code %d, want 1 and a health test failure\n%s%s", code, out, errOut)
+	}
+	if out != "" {
+		t.Errorf("generate showed a pickup code although it stopped: %q", out)
+	}
+	if _, err := os.Stat(sam); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the contact's vault was left behind: %v", err)
+	}
+	if out, errOut, code := run(t, "", "status", "--vault", jamie, "--password-file", pw); code != 0 || !strings.Contains(out, "no contacts yet") {
+		t.Fatalf("status after generate stopped: code %d\n%s%s", code, out, errOut)
+	}
+
+	// With working randomness, the same command then succeeds.
+	if out, errOut, code := run(t, "", generate...); code != 0 || len(strings.Fields(out)) != 5 {
+		t.Fatalf("generate again with working randomness: code %d\n%s%s", code, out, errOut)
 	}
 }
 

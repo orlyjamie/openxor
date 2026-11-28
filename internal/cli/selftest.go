@@ -24,9 +24,10 @@ import (
 	"openxor.com/vault"
 )
 
-// selftestRandom is the randomness that selftest checks with the health
+// systemRandom is the computer's standard randomness. openxor generate makes
+// pads from it through the health tests, and selftest checks it with the same
 // tests. Tests replace it.
-var selftestRandom io.Reader = rand.Reader
+var systemRandom io.Reader = rand.Reader
 
 // freeMemory reports how much memory is free and how much the computer has,
 // in bytes, with 0 for a figure it can't find. Tests replace it.
@@ -359,15 +360,15 @@ func randomness() result {
 		}
 	}
 
-	r := entropy.NewReader(selftestRandom)
+	r := entropy.NewReader(systemRandom)
 	buf := make([]byte, 64<<10)
 	defer clear(buf)
 	for done := 0; done < healthBytes; done += len(buf) {
 		_, err := io.ReadFull(r, buf)
 		switch {
 		case errors.Is(err, entropy.ErrHealth):
-			return failf("this computer's standard randomness failed a health test after %s, "+
-				"so openxor generate would stop on this computer.\n%v", humanSize(uint64(done)), err)
+			return failf("this computer's standard randomness failed a health test, "+
+				"so openxor generate would stop on this computer.\n%v", err)
 		case err != nil:
 			return failf("couldn't read this computer's standard randomness: %v", err)
 		}
