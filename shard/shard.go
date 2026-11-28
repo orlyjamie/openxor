@@ -2,7 +2,10 @@
 
 // Package shard scrambles a file, a folder or a typed secret into shards to
 // keep in different places. Any k of the n shards rebuild it, and any k − 1
-// reveal nothing about it, however much computing power is used on them.
+// reveal nothing about it, however much computing power is used on them,
+// provided the randomness Scramble is given is truly unpredictable. Randomness
+// from a deterministic generator, such as the operating system's, is only as
+// strong as that generator (white paper section 5).
 //
 // It uses threshold secret sharing (Shamir 1979) over GF(2^8). Every byte is
 // shared on its own with a fresh random polynomial of degree k − 1 whose
@@ -105,7 +108,7 @@ const fixedLen = 1 + 1 + 8 + SumSize
 const chunkSize = 64 << 10
 
 // maxCombinations is the most combinations of shards Scramble rebuilds from
-// to check its work, and the most Unscramble tries.
+// one by one to check its work, and the most Unscramble tries.
 const maxCombinations = 1000
 
 // Kind says what was scrambled.
@@ -499,40 +502,33 @@ func nextCombination(c []int, n int) bool {
 }
 
 // checkSets returns the combinations of shard positions (0 to total − 1) that
-// Scramble rebuilds from. See Checks.
+// Scramble rebuilds from one by one. See Checks.
 func checkSets(required, total int) [][]int {
+	c := make([]int, required)
+	for i := range c {
+		c[i] = i
+	}
+	if binomial(total, required) > maxCombinations {
+		return [][]int{c}
+	}
 	var sets [][]int
-	if binomial(total, required) <= maxCombinations {
-		c := make([]int, required)
-		for i := range c {
-			c[i] = i
-		}
-		for {
-			sets = append(sets, append([]int(nil), c...))
-			if !nextCombination(c, total) {
-				return sets
-			}
+	for {
+		sets = append(sets, append([]int(nil), c...))
+		if !nextCombination(c, total) {
+			return sets
 		}
 	}
-	for start := 0; start < total; start += required {
-		set := make([]int, required)
-		for i := range set {
-			set[i] = (start + i) % total
-		}
-		sets = append(sets, set)
-	}
-	return sets
 }
 
-// Checks returns how many combinations of shards Scramble rebuilds the secret
-// from to check its work, and whether that is every combination of required
-// shards out of total.
+// Checks returns how many combinations of required shards out of total
+// Scramble rebuilds the secret from, one by one, to check its work, and
+// whether that is every combination.
 //
-// It is every combination when there are at most 1,000. Otherwise it is runs
-// of consecutive shards, 1 to k, then k+1 to 2k and so on, with the last run
-// wrapping round to shard 1, which between them use every shard. Every weight
-// in a rebuild is non-zero, so damage to any byte of any shard changes every
-// rebuild that uses that shard.
+// It is every combination when there are at most 1,000. Otherwise it is one:
+// shards 1 to k. Scramble then also checks that each of the other shards lies
+// on the polynomials through shards 1 to k. Then all n shards lie on the same
+// polynomials, whose value at 0 is the secret, so every combination of k
+// shards rebuilds it, as surely as if each had been tried.
 func Checks(required, total int) (int, bool) {
 	if checkSettings(required, total) != nil {
 		return 0, false
@@ -540,25 +536,47 @@ func Checks(required, total int) (int, bool) {
 	return len(checkSets(required, total)), binomial(total, required) <= maxCombinations
 }
 
-// verify rebuilds the block from each combination of shards that Checks
-// describes, and compares the result with plain.
+// agrees reports whether the polynomials through the shards at the positions
+// in set take the values want at x = at. It works through want a chunk at a
+// time, in buf, which must hold a chunk.
+func agrees(shards []Shard, set []int, at byte, want, buf []byte) bool {
+	xs := make([]byte, len(set))
+	for j, i := range set {
+		xs[j] = byte(shards[i].Number)
+	}
+	w := weights(xs, at)
+	for start := 0; start < len(want); start += chunkSize {
+		stop := min(start+chunkSize, len(want))
+		got := buf[:stop-start]
+		clear(got)
+		for j, i := range set {
+			mulAdd(got, shards[i].Data[start:stop], w[j])
+		}
+		if subtle.ConstantTimeCompare(got, want[start:stop]) != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// verify checks that every combination of required shards rebuilds plain. It
+// rebuilds from each combination that Checks describes and compares the
+// result with plain. When that is not every combination, it also checks that
+// each of the other shards lies on the polynomials through the first required
+// shards.
 func verify(shards []Shard, plain []byte) error {
+	k, n := shards[0].Required, len(shards)
 	buf := make([]byte, min(len(plain), chunkSize))
 	defer clear(buf)
-	for _, set := range checkSets(shards[0].Required, len(shards)) {
-		xs := make([]byte, len(set))
-		for j, i := range set {
-			xs[j] = byte(shards[i].Number)
+	sets := checkSets(k, n)
+	for _, set := range sets {
+		if !agrees(shards, set, 0, plain, buf) {
+			return ErrCheck
 		}
-		w := weights(xs, 0)
-		for start := 0; start < len(plain); start += chunkSize {
-			stop := min(start+chunkSize, len(plain))
-			got := buf[:stop-start]
-			clear(got)
-			for j, i := range set {
-				mulAdd(got, shards[i].Data[start:stop], w[j])
-			}
-			if subtle.ConstantTimeCompare(got, plain[start:stop]) != 1 {
+	}
+	if _, every := Checks(k, n); !every {
+		for i := k; i < n; i++ {
+			if !agrees(shards, sets[0], byte(shards[i].Number), shards[i].Data, buf) {
 				return ErrCheck
 			}
 		}
@@ -568,11 +586,12 @@ func verify(shards []Shard, plain []byte) error {
 
 // Scramble turns s into total shards, any required of which rebuild it with
 // Unscramble. Randomness for the set ID and the sharing polynomials is read
-// from rand, which should be crypto/rand.Reader.
+// from rand, which should be crypto/rand.Reader or something at least as
+// unpredictable.
 //
-// Before returning, Scramble rebuilds the secret in memory from the
-// combinations of shards that Checks describes, and compares each rebuild with
-// the original. It returns ErrCheck if any differs.
+// Before returning, Scramble checks that every combination of required shards
+// rebuilds the secret, as Checks describes, comparing each rebuild with the
+// original. It returns ErrCheck if any differs.
 func Scramble(s Secret, required, total int, rand io.Reader) ([]Shard, error) {
 	if err := checkSettings(required, total); err != nil {
 		return nil, err

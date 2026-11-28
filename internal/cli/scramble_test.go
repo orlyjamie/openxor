@@ -85,6 +85,8 @@ func TestScrambleAndUnscrambleAFile(t *testing.T) {
 	}
 	for _, says := range []string{
 		"Saved 2 shards",
+		"Both are needed to rebuild taxes.pdf",
+		"Randomness: this computer's standard generator, so these shards are not yet\n  P = NP-proof.",
 		"from the 2 shards",
 		"Keep each shard in a different place",
 		"same cloud account",
@@ -280,7 +282,7 @@ func TestScrambleAFolder(t *testing.T) {
 	if !strings.Contains(errOut, "did NOT delete the folder My Folder") {
 		t.Errorf("scramble should say the folder is still there:\n%s", errOut)
 	}
-	if !strings.Contains(errOut, "from every combination of 2 shards (3 combinations),\n  and every copy matched") {
+	if !strings.Contains(errOut, "from every\n  combination of 2 shards (3 combinations), and every one matched") {
 		t.Errorf("scramble should say how it checked the shards:\n%s", errOut)
 	}
 	if linked && !strings.Contains(errOut, "Left out link") {
@@ -453,12 +455,13 @@ func TestScrambleMistakes(t *testing.T) {
 		{[]string{"scramble", file, "--shards", "1"}, 2, "--shards must be at least 2"},
 		{[]string{"scramble", file, file}, 2, "one file or folder at a time"},
 		{[]string{"scramble"}, 2, "in a terminal to type a secret"},
-		{[]string{"scramble", filepath.Join(dir, "missing.pdf")}, 1, "doesn't exist"},
+		{[]string{"scramble", filepath.Join(dir, "missing.pdf")}, 1, "there's no file or folder at"},
 		{[]string{"scramble", file, "--out", filepath.Join(dir, "nowhere")}, 1, "doesn't exist"},
 		{[]string{"scramble", file, "--out", file}, 1, "isn't a folder"},
 		{[]string{"unscramble"}, 2, "name the shard files"},
 		{[]string{"unscramble", file}, 1, "isn't an openxor shard"},
-		{[]string{"unscramble", filepath.Join(dir, "missing.oxs")}, 1, "doesn't exist"},
+		{[]string{"unscramble", filepath.Join(dir, "missing.oxs")}, 1, "there's no file at"},
+		{[]string{"unscramble", dir}, 1, "is a folder, not a shard"},
 	}
 	for _, c := range cases {
 		_, errOut, code := run(t, "", c.args...)
@@ -486,5 +489,201 @@ func TestParseInterleaved(t *testing.T) {
 	}
 	if !slices.Equal(rest, []string{"a", "b", "--shards", "-c"}) || *out != "x" || *n != 3 {
 		t.Fatalf("got %q, out %q, shards %d", rest, *out, *n)
+	}
+}
+
+func TestScrambleTypedSecret(t *testing.T) {
+	dir := t.TempDir()
+	phrase := "legal winner thank year wave sausage worth useful legal winner thank yellow"
+	// The first two don't match, so it asks again.
+	s := newScript(phrase, phrase+" typo", phrase, phrase)
+	out, errOut, code := runScript(t, s, "scramble", "--out", dir)
+	if code != 0 {
+		t.Fatalf("scramble: code %d\n%s", code, errOut)
+	}
+	if !strings.Contains(errOut, "Those didn't match") || strings.Contains(errOut, "legal winner") {
+		t.Errorf("scramble should ask again after a mismatch, without showing the secret:\n%s", errOut)
+	}
+	if !strings.Contains(errOut, "kept no other copy of your typed secret") {
+		t.Errorf("scramble should say what to do with other copies:\n%s", errOut)
+	}
+	names := outputLines(out)
+	if len(names) != 2 || filepath.Base(names[1]) != "secret.shard-2-of-2.oxs" {
+		t.Fatalf("scramble listed %q", names)
+	}
+	out, errOut, code = run(t, "", "unscramble", names[1], names[0])
+	if code != 0 || strings.TrimSpace(out) != phrase {
+		t.Fatalf("unscramble: code %d, %q\n%s", code, out, errOut)
+	}
+}
+
+func TestScrambleLongName(t *testing.T) {
+	dir := t.TempDir()
+	long := strings.Repeat("a", 236) + ".pdf"
+	file := writeFile(t, dir, long, "a file with a very long name")
+	names := scrambleFile(t, file, "--out", dir)
+	for _, name := range names {
+		if base := filepath.Base(name); len(base) > 255 || !strings.HasPrefix(base, "aaaa") {
+			t.Fatalf("shard file name %q (%d bytes) is too long or lost the name", base, len(base))
+		}
+	}
+	restored := makeFolder(t, filepath.Join(dir, "restored"))
+	if _, errOut, code := run(t, "", "unscramble", names[0], names[1], "--out", restored); code != 0 {
+		t.Fatalf("unscramble: code %d\n%s", code, errOut)
+	}
+	if got := string(readBytes(t, filepath.Join(restored, long))); got != "a file with a very long name" {
+		t.Fatalf("rebuilt %q", got)
+	}
+	if got := shorten("résumé", 2); got != "r" {
+		t.Errorf("shorten split a character: %q", got)
+	}
+}
+
+func TestScrambleBrokenRandomness(t *testing.T) {
+	saved := systemRandom
+	systemRandom = stuck{}
+	defer func() { systemRandom = saved }()
+	dir := t.TempDir()
+	file := writeFile(t, dir, "taxes.pdf", "1040")
+	_, errOut, code := run(t, "", "scramble", file, "--out", dir)
+	if code != 1 || !strings.Contains(errOut, "failed a health test, so openxor stopped before saving any shards") {
+		t.Fatalf("broken randomness: code %d\n%s", code, errOut)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("shards were saved with broken randomness: %v", entries)
+	}
+}
+
+func TestScrambleManyShards(t *testing.T) {
+	dir := t.TempDir()
+	content := randomText(t, 20000)
+	file := writeFile(t, dir, "board.pdf", content)
+	// 3 of 20 has 1,140 combinations: more than are rebuilt one by one.
+	out, errOut, code := run(t, "", "scramble", file, "--shards", "20", "--required", "3", "--out", dir)
+	if code != 0 {
+		t.Fatalf("scramble: code %d\n%s", code, errOut)
+	}
+	if !strings.Contains(errOut, "from shards 1 to 3,") || !strings.Contains(errOut, "other 17 shards agrees with those 3, so any 3 of the 20 rebuild it") {
+		t.Errorf("scramble should say how it checked every combination:\n%s", errOut)
+	}
+	names := outputLines(out)
+	if len(names) != 20 {
+		t.Fatalf("scramble listed %d shards", len(names))
+	}
+	restored := makeFolder(t, filepath.Join(dir, "restored"))
+	if _, errOut, code := run(t, "", "unscramble", names[19], names[6], names[12], "--out", restored); code != 0 {
+		t.Fatalf("unscramble: code %d\n%s", code, errOut)
+	}
+	if string(readBytes(t, filepath.Join(restored, "board.pdf"))) != content {
+		t.Fatal("rebuilt a different file")
+	}
+}
+
+func TestMenuScramble(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, dir, "taxes.pdf", "pretend this is a tax return")
+	writeFile(t, dir, "notes.txt", "not a shard")
+	makeFolder(t, filepath.Join(dir, "restored"))
+	// With no vault here, the first screen is: generate (1), a vault in
+	// another folder (2), scramble (3), unscramble (4), quit (5).
+	s := newScript(
+		// Scramble (3) a file (1), as 3 shards with any 2 rebuilding it (2),
+		// saved in this folder (Enter).
+		"3", "1", "taxes.pdf", "2", "",
+		// Unscramble (4): a file that isn't a shard, then shards 3 and 1, then
+		// save in restored.
+		"4", "notes.txt", "taxes.pdf.shard-3-of-3.oxs", "taxes.pdf.shard-1-of-3.oxs", "restored",
+		// Scramble (3) a typed secret (2) into another number (3) of shards: 4,
+		// with a number that's too big, then 3, needed to rebuild it; saved
+		// here. Then the secret, typed twice.
+		"3", "2", "3", "4", "9", "3", "", "my recovery phrase", "my recovery phrase",
+		// Unscramble (4) three shards dragged in together, then quit (5).
+		"4", "secret.shard-4-of-4.oxs secret.shard-2-of-4.oxs 'secret.shard-1-of-4.oxs'", "5",
+	)
+	out, errOut, code := runScript(t, s)
+	if code != 0 {
+		t.Fatalf("menu: code %d\n%s", code, errOut)
+	}
+	for _, says := range []string{
+		"scramble a file or folder into shards (no vault needed)",
+		"unscramble: rebuild a file from its shards",
+		"Any 2 of the 3 rebuild taxes.pdf.",
+		"notes.txt isn't an openxor shard",
+		"You've given 1 of the 2 shards it takes to rebuild this",
+		"Rebuilt taxes.pdf in memory. Which folder should it be saved in",
+		"Rebuilt taxes.pdf from 2 shards",
+		"Type a number from 2 to 4",
+		"Any 3 of the 4 rebuild your typed secret.",
+		"Rebuilt your typed secret from 3 shards",
+	} {
+		if !strings.Contains(errOut, says) {
+			t.Errorf("the menu should say %q:\n%s", says, errOut)
+		}
+	}
+	if strings.Count(out, "my recovery phrase") != 1 || strings.Contains(errOut, "my recovery phrase") {
+		t.Errorf("the typed secret should be shown once, when it is rebuilt:\nstdout:\n%s\nstderr:\n%s", out, errOut)
+	}
+	if got := string(readBytes(t, filepath.Join("restored", "taxes.pdf"))); got != "pretend this is a tax return" {
+		t.Fatalf("rebuilt %q", got)
+	}
+	for _, name := range []string{"taxes.pdf.shard-2-of-3.oxs", "secret.shard-3-of-4.oxs"} {
+		if _, err := os.Stat(name); err != nil {
+			t.Errorf("%s wasn't saved: %v", name, err)
+		}
+	}
+}
+
+func TestMenuUnscrambleMistakes(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	a := scrambleFile(t, writeFile(t, dir, "a.txt", "first"), "--shards", "3", "--required", "2", "--out", dir)
+	b := scrambleFile(t, writeFile(t, dir, "b.txt", "second"), "--out", dir)
+	// Unscramble (4): a missing file, a shard of a.txt, a shard of b.txt,
+	// the same shard of a.txt again, then an empty line to stop with too few.
+	// Then unscramble with nothing at all, which goes back, and quit (5).
+	s := newScript("4", "nowhere.oxs", a[0], b[0], a[0], "", "4", "", "5")
+	_, errOut, code := runScript(t, s)
+	if code != 0 {
+		t.Fatalf("menu: code %d\n%s", code, errOut)
+	}
+	for _, says := range []string{
+		"there's no file at nowhere.oxs",
+		"comes from a different scramble than",
+		"is shard 1 again, which you've already given",
+		"this needs 2 shards; you gave 1. It was scrambled into 3 shards",
+	} {
+		if !strings.Contains(errOut, says) {
+			t.Errorf("the menu should say %q:\n%s", says, errOut)
+		}
+	}
+}
+
+func TestTypedPaths(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, dir, "one.oxs", "")
+	writeFile(t, dir, "two words.oxs", "")
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"one.oxs", []string{"one.oxs"}},
+		{"two words.oxs", []string{"two words.oxs"}},
+		{`one.oxs "two words.oxs"`, []string{"one.oxs", "two words.oxs"}},
+		{`'two words.oxs' one.oxs`, []string{"two words.oxs", "one.oxs"}},
+		{"one.oxs missing.oxs", []string{"one.oxs missing.oxs"}},
+		{"  ", nil},
+	}
+	if runtime.GOOS != "windows" {
+		cases = append(cases, struct {
+			in   string
+			want []string
+		}{`two\ words.oxs one.oxs`, []string{"two words.oxs", "one.oxs"}})
+	}
+	for _, c := range cases {
+		if got := typedPaths(c.in); !slices.Equal(got, c.want) {
+			t.Errorf("typedPaths(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }

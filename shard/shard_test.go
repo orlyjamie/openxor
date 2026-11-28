@@ -451,14 +451,20 @@ func TestChecks(t *testing.T) {
 		{3, 5, 10, true},
 		{4, 13, 715, true},
 		{2, 45, 990, true},
-		{4, 14, 4, false},
-		{2, 46, 23, false},
-		{128, 255, 2, false},
+		{4, 14, 1, false},
+		{2, 46, 1, false},
+		{128, 255, 1, false},
 	}
 	for _, c := range cases {
 		got, every := Checks(c.k, c.n)
 		if got != c.want || every != c.every {
 			t.Errorf("Checks(%d, %d) = %d, %v; want %d, %v", c.k, c.n, got, every, c.want, c.every)
+		}
+		if !every {
+			if sets := checkSets(c.k, c.n); len(sets) != 1 || sets[0][0] != 0 || sets[0][c.k-1] != c.k-1 {
+				t.Fatalf("%d of %d: rebuilds from %v, want shards 1 to %d", c.k, c.n, sets, c.k)
+			}
+			continue
 		}
 		used := make([]bool, c.n)
 		seen := map[string]bool{}
@@ -497,16 +503,45 @@ func TestVerifyCatchesDamage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shards := scramble(t, s, 3, 5)
-	if err := verify(shards, plain); err != nil {
-		t.Fatal(err)
-	}
-	for i := range shards {
-		shards[i].Data[i*1000] ^= 1
-		if err := verify(shards, plain); !errors.Is(err, ErrCheck) {
-			t.Fatalf("damage to shard %d: got %v, want ErrCheck", i+1, err)
+	// 3 of 5 rebuilds from all 10 combinations; 2 of 50 and 3 of 20 have more
+	// than 1,000, so they rebuild from the first shards and check the others
+	// against them.
+	for _, kn := range [][2]int{{3, 5}, {2, 50}, {3, 20}} {
+		k, n := kn[0], kn[1]
+		shards := scramble(t, s, k, n)
+		if err := verify(shards, plain); err != nil {
+			t.Fatal(err)
 		}
-		shards[i].Data[i*1000] ^= 1
+		for i := range shards {
+			at := (i * 997) % len(plain)
+			shards[i].Data[at] ^= 1
+			if err := verify(shards, plain); !errors.Is(err, ErrCheck) {
+				t.Fatalf("%d of %d, damage to shard %d: got %v, want ErrCheck", k, n, i+1, err)
+			}
+			shards[i].Data[at] ^= 1
+		}
+	}
+}
+
+// TestCheckCoversEveryCombination shows that when Scramble's check passes for
+// more than 1,000 combinations, every combination really does rebuild the
+// secret, by trying them all for 3 of 20 (1,140 combinations).
+func TestCheckCoversEveryCombination(t *testing.T) {
+	s := Secret{Kind: Text, Content: []byte("correct horse battery staple")}
+	shards := scramble(t, s, 3, 20)
+	if _, every := Checks(3, 20); every {
+		t.Fatal("3 of 20 should have more than 1,000 combinations")
+	}
+	tried := 0
+	subsets(20, 3, func(c []int) {
+		got, bad, err := Unscramble([]Shard{shards[c[0]], shards[c[1]], shards[c[2]]})
+		if err != nil || !bytes.Equal(got.Content, s.Content) || len(bad) != 0 {
+			t.Fatalf("shards %v: %v", c, err)
+		}
+		tried++
+	})
+	if tried != 1140 {
+		t.Fatalf("tried %d combinations, want 1,140", tried)
 	}
 }
 

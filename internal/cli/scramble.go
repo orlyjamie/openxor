@@ -5,7 +5,6 @@ package cli
 import (
 	"archive/tar"
 	"bytes"
-	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"openxor.com/internal/entropy"
 	"openxor.com/shard"
 )
 
@@ -26,9 +26,12 @@ const scrambleHelp = `Usage: openxor scramble [FILE or FOLDER] [--shards N --req
 
 Turns a file or a folder into shards to keep in different places: two by
 default, and both are needed to rebuild it. With --shards and --required, any K
-of the N shards rebuild it. Fewer reveal nothing about it, however much
-computing power is used on them. With no file or folder, openxor asks you to
-type a secret, without showing it.
+of the N shards rebuild it, and fewer show nothing about it. With no file or
+folder, openxor asks you to type a secret, without showing it.
+
+openxor never deletes the original and never overwrites a file. Until it can
+use hardware randomness, it makes shards with this computer's standard
+randomness, so they are not yet P = NP-proof.
 
 `
 
@@ -39,6 +42,10 @@ checks it against a fingerprint of the original kept inside them. It never
 overwrites anything.
 
 `
+
+// maxFileName is the longest file name, in bytes, that every computer openxor
+// runs on accepts.
+const maxFileName = 255
 
 // cmdScramble turns a file, a folder or a typed secret into shard files.
 func cmdScramble(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -61,28 +68,39 @@ func cmdScramble(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 	if len(paths) > 1 {
 		return usageError{"scramble one file or folder at a time; to keep several files together, put them in a folder first"}
 	}
-	if len(paths) == 0 && terminal(stdin) == nil {
+	if len(paths) == 0 && consoleFor(stdin) == nil {
 		return usageError{"name the file or folder to scramble, or run openxor scramble in a terminal to type a secret"}
 	}
-	if err := existingFolder(*outDir); err != nil {
+	path := ""
+	if len(paths) == 1 {
+		path = paths[0]
+	}
+	return scrambleTo(path, k, n, *outDir, stdin, stdout, stderr)
+}
+
+// scrambleTo scrambles the file or folder at path into n shards, any k of
+// which rebuild it, and saves them in outDir. With no path, it asks for a
+// secret at the terminal instead. openxor scramble and the menu both use it.
+func scrambleTo(path string, k, n int, outDir string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if err := existingFolder(outDir); err != nil {
 		return err
 	}
-
 	var secret shard.Secret
 	var skipped []string
 	base := "secret"
-	if len(paths) == 1 {
-		if secret, skipped, err = readToScramble(paths[0]); err != nil {
+	if path != "" {
+		var err error
+		if secret, skipped, err = readToScramble(path); err != nil {
 			return err
 		}
 		base = secret.Name
 	}
 	defer func() { clear(secret.Content) }()
-	names, err := shardNames(*outDir, base, n)
+	names, err := shardNames(outDir, base, n)
 	if err != nil {
 		return err
 	}
-	if len(paths) == 0 {
+	if path == "" {
 		text, err := typeSecret(stdin, stderr)
 		if err != nil {
 			return err
@@ -94,10 +112,20 @@ func cmdScramble(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 	}
 
 	fmt.Fprintf(stderr, "Scrambling %s into %d shards…\n", secretLabel(secret), n)
-	shards, err := shard.Scramble(secret, k, n, rand.Reader)
-	if err != nil {
+	shards, err := shard.Scramble(secret, k, n, entropy.NewReader(systemRandom))
+	switch {
+	case errors.Is(err, entropy.ErrHealth):
+		return friendly{"this computer's standard randomness failed a health test, so openxor stopped before saving any shards. Run openxor selftest to check it again", err}
+	case errors.Is(err, shard.ErrCheck):
+		return friendly{"openxor checked the new shards before saving them, and they didn't rebuild the original. That means a bug or faulty memory, so nothing was saved", err}
+	case err != nil:
 		return err
 	}
+	defer func() {
+		for _, s := range shards {
+			clear(s.Data)
+		}
+	}()
 	if err := saveShards(names, shards); err != nil {
 		return err
 	}
@@ -113,28 +141,39 @@ func cmdScramble(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 // printScrambled says what scramble made, how it was checked, and what to do next.
 func printScrambled(stderr io.Writer, s shard.Secret, k, n int, names []string) {
 	what := secretLabel(s)
-	checks, every := shard.Checks(k, n)
-	how := fmt.Sprintf("from %d combinations of %d shards that between them use every shard", checks, k)
 	switch {
+	case k == n && k == 2:
+		fmt.Fprintf(stderr, "  Both are needed to rebuild %s.\n", what)
+		fmt.Fprintln(stderr, "  One shard on its own shows nothing about it.")
+	case k == n:
+		fmt.Fprintf(stderr, "  All %d are needed to rebuild %s.\n", n, what)
+		fmt.Fprintln(stderr, "  Fewer show nothing about it.")
+	case k == 2:
+		fmt.Fprintf(stderr, "  Any 2 of the %d rebuild %s.\n", n, what)
+		fmt.Fprintln(stderr, "  One shard on its own shows nothing about it.")
+	default:
+		fmt.Fprintf(stderr, "  Any %d of the %d rebuild %s.\n", k, n, what)
+		fmt.Fprintf(stderr, "  Fewer than %d show nothing about it.\n", k)
+	}
+	fmt.Fprintln(stderr, "  Randomness: this computer's standard generator, so these shards are not yet")
+	fmt.Fprintln(stderr, "  P = NP-proof.")
+
+	checks, every := shard.Checks(k, n)
+	switch {
+	case !every:
+		fmt.Fprintf(stderr, "  Before saving, openxor rebuilt %s in memory from shards 1 to %d,\n", what, k)
+		fmt.Fprintln(stderr, "  and it matched the original exactly. It also checked that each of the")
+		fmt.Fprintf(stderr, "  other %d shards agrees with those %d, so any %d of the %d rebuild it.\n", n-k, k, k, n)
 	case checks == 1:
-		how = fmt.Sprintf("from the %d shards", n)
-	case every:
-		how = fmt.Sprintf("from every combination of %d shards (%d combinations)", k, checks)
+		fmt.Fprintf(stderr, "  Before saving, openxor rebuilt %s in memory from the %d shards,\n", what, n)
+		fmt.Fprintln(stderr, "  and it matched the original exactly.")
+	default:
+		fmt.Fprintf(stderr, "  Before saving, openxor rebuilt %s in memory from every\n", what)
+		fmt.Fprintf(stderr, "  combination of %d shards (%d combinations), and every one matched the\n", k, checks)
+		fmt.Fprintln(stderr, "  original exactly.")
 	}
-	if k == 2 {
-		fmt.Fprintf(stderr, "  Any 2 of them rebuild %s. One shard on its own reveals nothing\n", what)
-		fmt.Fprintln(stderr, "  about it, however much computing power is used on it.")
-	} else {
-		fmt.Fprintf(stderr, "  Any %d of them rebuild %s. Fewer than %d reveal nothing about it,\n", k, what, k)
-		fmt.Fprintln(stderr, "  however much computing power is used on them.")
-	}
-	fmt.Fprintf(stderr, "  Before saving, openxor rebuilt %s in memory %s,\n", what, how)
-	if checks == 1 {
-		fmt.Fprintln(stderr, "  and it matched the original exactly. Then it read each saved shard")
-	} else {
-		fmt.Fprintln(stderr, "  and every copy matched the original exactly. Then it read each saved shard")
-	}
-	fmt.Fprintln(stderr, "  back to check it.")
+	fmt.Fprintln(stderr, "  Then it read each saved shard back to check it.")
+
 	fmt.Fprintln(stderr)
 	fmt.Fprintln(stderr, "Next:")
 	fmt.Fprintln(stderr, "  1. Keep each shard in a different place, for example one on a USB stick in a")
@@ -144,18 +183,29 @@ func printScrambled(stderr io.Writer, s shard.Secret, k, n int, names []string) 
 		fmt.Fprintln(stderr, "  2. openxor kept no other copy of your typed secret. If it is written down or")
 		fmt.Fprintln(stderr, "     saved anywhere else, destroy those copies once the shards are stored.")
 	} else {
-		fmt.Fprintf(stderr, "  2. openxor did NOT delete %s. Once the shards are stored, delete it\n", what)
-		fmt.Fprintln(stderr, "     yourself, and remember the copies in backups, the trash and cloud sync.")
+		fmt.Fprintf(stderr, "  2. openxor did NOT delete %s.\n", what)
+		fmt.Fprintln(stderr, "     Once the shards are stored, delete it yourself, and remember the copies")
+		fmt.Fprintln(stderr, "     in backups, the trash and cloud sync.")
 	}
-	fmt.Fprintf(stderr, "  3. There is no password or other way back in: if fewer than %d shards survive,\n", k)
-	fmt.Fprintf(stderr, "     %s is gone for good. That is by design, because a password is too short\n", what)
-	fmt.Fprintln(stderr, "     to protect it against unlimited computing (white paper section 10).")
+	if k == n {
+		fmt.Fprintln(stderr, "  3. There is no password or other way back in: if any shard is lost,")
+	} else {
+		fmt.Fprintf(stderr, "  3. There is no password or other way back in: if fewer than %d shards survive,\n", k)
+	}
+	fmt.Fprintf(stderr, "     %s is gone for good.\n", what)
+	fmt.Fprintln(stderr, "     That is by design: a password is too short to protect it against")
+	fmt.Fprintln(stderr, "     unlimited computing (white paper section 10).")
 	bases := make([]string, k)
 	for i := range bases {
 		bases[i] = filepath.Base(names[i])
 	}
-	fmt.Fprintf(stderr, "  4. To rebuild %s, bring any %d shards together and run:\n", what, k)
+	if k == n {
+		fmt.Fprintf(stderr, "  4. To rebuild %s, bring all %d shards together and run:\n", what, n)
+	} else {
+		fmt.Fprintf(stderr, "  4. To rebuild %s, bring any %d of the shards together and run:\n", what, k)
+	}
 	fmt.Fprintf(stderr, "       openxor unscramble %s\n", strings.Join(bases, " "))
+	fmt.Fprintln(stderr, `     or run openxor on its own and choose "unscramble".`)
 	if s.Kind == shard.Text {
 		fmt.Fprintln(stderr, "     You can rename the shard files.")
 	} else {
@@ -234,17 +284,30 @@ func existingFolder(dir string) error {
 }
 
 // shardNames returns the file names of n shards of base in dir, such as
-// taxes.pdf.shard-1-of-3.oxs. It refuses if any of them already exists:
-// openxor never overwrites a shard.
+// taxes.pdf.shard-1-of-3.oxs. A very long base is shortened so that each name
+// fits in a file name; the full name is kept inside the shards. It refuses if
+// any of them already exists: openxor never overwrites a shard.
 func shardNames(dir, base string, n int) ([]string, error) {
 	names := make([]string, n)
 	for i := range names {
-		names[i] = filepath.Join(dir, fmt.Sprintf("%s.shard-%d-of-%d.oxs", base, i+1, n))
+		suffix := fmt.Sprintf(".shard-%d-of-%d.oxs", i+1, n)
+		names[i] = filepath.Join(dir, shorten(base, maxFileName-len(suffix))+suffix)
 		if _, err := os.Lstat(names[i]); err == nil {
-			return nil, fmt.Errorf("%s already exists, and openxor never overwrites a shard; move it, or choose another folder with --out", names[i])
+			return nil, fmt.Errorf("%s already exists, and openxor never overwrites a shard; move it, or save the shards in another folder", names[i])
 		}
 	}
 	return names, nil
+}
+
+// shorten returns s cut to at most n bytes, without splitting a character.
+func shorten(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // typeSecret asks for a secret at the terminal twice, without showing it.
@@ -275,7 +338,7 @@ func typeSecret(stdin io.Reader, stderr io.Writer) ([]byte, error) {
 func readToScramble(path string) (shard.Secret, []string, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return shard.Secret{}, nil, fmt.Errorf("%s doesn't exist", path)
+		return shard.Secret{}, nil, fmt.Errorf("there's no file or folder at %s; check the name and the folder it's in", path)
 	}
 	if err != nil {
 		return shard.Secret{}, nil, err
@@ -367,6 +430,7 @@ func packFolder(root string) ([]byte, []string, error) {
 		err = tw.Close()
 	}
 	if err != nil {
+		clear(buf.Bytes())
 		return nil, nil, err
 	}
 	return buf.Bytes(), skipped, nil
@@ -432,7 +496,7 @@ func writeNewSynced(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%s already exists; openxor won't overwrite it. Choose another folder with --out", path)
+			return fmt.Errorf("%s already exists, and openxor never overwrites anything; move it, or choose another folder to save in", path)
 		}
 		return err
 	}
@@ -467,15 +531,20 @@ func saveShards(names []string, shards []shard.Shard) error {
 		if err != nil {
 			return err
 		}
-		if err := writeNewSynced(names[i], b); err != nil {
+		err = writeNewSynced(names[i], b)
+		if err != nil {
+			clear(b)
 			return err
 		}
 		made = append(made, names[i])
 		back, err := os.ReadFile(names[i])
+		same := err == nil && bytes.Equal(back, b)
+		clear(b)
+		clear(back)
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(back, b) {
+		if !same {
 			return fmt.Errorf("%s didn't read back the same as what was written, so the drive may be failing; openxor removed the shards it had saved", names[i])
 		}
 	}
@@ -506,49 +575,79 @@ func cmdUnscramble(args []string, stdin io.Reader, stdout, stderr io.Writer) err
 	var from []string
 	damaged := 0
 	for _, path := range paths {
-		b, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s doesn't exist", path)
-		}
-		if err != nil {
-			return err
-		}
-		s, err := shard.Parse(b)
-		switch {
-		case errors.Is(err, shard.ErrDamaged):
-			fmt.Fprintf(stderr, "%s is damaged: its checksum doesn't match its contents, so openxor is leaving it out.\n", path)
+		s, err := readShard(path)
+		if errors.Is(err, shard.ErrDamaged) {
+			fmt.Fprintf(stderr, "%s.\n", err)
 			damaged++
 			continue
-		case errors.Is(err, shard.ErrNotShard):
-			return fmt.Errorf("%s isn't an openxor shard", path)
-		case errors.Is(err, shard.ErrVersion):
-			return fmt.Errorf("%s was made by a different version of openxor; use the latest openxor to unscramble it", path)
-		case err != nil:
+		}
+		if err != nil {
 			return err
 		}
 		shards = append(shards, s)
 		from = append(from, path)
 	}
-	if len(shards) == 0 {
-		return errors.New("every shard you gave is damaged, so there is nothing to rebuild from")
+	secret, err := rebuildSecret(shards, from, damaged, stderr)
+	if err != nil {
+		return err
+	}
+	defer clear(secret.Content)
+	return saveRebuilt(secret, shards[0].Required, *outDir, stdout, stderr)
+}
+
+// readShard reads the shard file at path. Its errors say in plain words what
+// is wrong; for a damaged shard the error wraps shard.ErrDamaged.
+func readShard(path string) (shard.Shard, error) {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return shard.Shard{}, fmt.Errorf("%s is a folder, not a shard; give the shard files inside it instead", path)
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return shard.Shard{}, fmt.Errorf("there's no file at %s; check the name and the folder it's in", path)
+	}
+	if err != nil {
+		return shard.Shard{}, err
+	}
+	s, err := shard.Parse(b)
+	switch {
+	case errors.Is(err, shard.ErrDamaged):
+		return shard.Shard{}, friendly{fmt.Sprintf("%s is damaged: its checksum doesn't match its contents, so openxor is leaving it out", path), err}
+	case errors.Is(err, shard.ErrNotShard):
+		return shard.Shard{}, friendly{fmt.Sprintf("%s isn't an openxor shard", path), err}
+	case errors.Is(err, shard.ErrVersion):
+		return shard.Shard{}, friendly{fmt.Sprintf("%s was made by a different version of openxor; use the latest openxor to unscramble it", path), err}
+	}
+	return s, err
+}
+
+// rebuildSecret rebuilds what was scrambled from shards, which were read from
+// the files in from. damaged is how many more were left out because they were
+// damaged. It says which shards, if any, don't fit with the others and were
+// left out too.
+func rebuildSecret(shards []shard.Shard, from []string, damaged int, stderr io.Writer) (shard.Secret, error) {
+	if len(shards) == 0 && damaged > 0 {
+		return shard.Secret{}, errors.New("every shard you gave is damaged, so there is nothing to rebuild from")
 	}
 	secret, misfits, err := shard.Unscramble(shards)
 	if err != nil {
-		return unscrambleError(err, shards, from, damaged)
+		return shard.Secret{}, unscrambleError(err, shards, from, damaged)
 	}
-	defer clear(secret.Content)
 	for _, i := range misfits {
 		fmt.Fprintf(stderr, "%s doesn't fit with the other shards, so it was changed after it was made. openxor rebuilt without it.\n", from[i])
 	}
+	return secret, nil
+}
 
-	used := shards[0].Required
+// saveRebuilt saves a rebuilt file or folder in outDir, or shows a typed
+// secret, and says what it did. used is how many shards it took.
+func saveRebuilt(secret shard.Secret, used int, outDir string, stdout, stderr io.Writer) error {
 	switch secret.Kind {
 	case shard.Text:
 		fmt.Fprintf(stderr, "✓ Rebuilt your typed secret from %d shards. It matches the fingerprint kept inside them:\n", used)
 		fmt.Fprintln(stdout, string(secret.Content))
 		return nil
 	case shard.File:
-		path, err := restoreFile(*outDir, secret)
+		path, err := restoreFile(outDir, secret)
 		if err != nil {
 			return err
 		}
@@ -557,7 +656,7 @@ func cmdUnscramble(args []string, stdin io.Reader, stdout, stderr io.Writer) err
 			fmt.Fprintf(stderr, "  Its original name, %s, can't be used on this computer, so it is called %s.\n", secret.Name, local)
 		}
 	case shard.Folder:
-		path, files, renamed, err := restoreFolder(*outDir, secret)
+		path, files, renamed, err := restoreFolder(outDir, secret)
 		if err != nil {
 			return err
 		}
@@ -599,19 +698,19 @@ func unscrambleError(err error, shards []shard.Shard, from []string, damaged int
 		if repeats > 0 {
 			msg += ". The same shard given twice counts once"
 		}
-		return errors.New(msg)
+		return friendly{msg, err}
 	case errors.As(err, &mixed):
-		return fmt.Errorf("%s and %s come from different scrambles, so they can't be combined; give shards from one scramble only", from[mixed.First], from[mixed.Other])
+		return friendly{fmt.Sprintf("%s and %s come from different scrambles, so they can't be combined; give shards from one scramble only", from[mixed.First], from[mixed.Other]), err}
 	case errors.As(err, &conflict):
 		a, b := shards[conflict.First], shards[conflict.Other]
 		if a.Number == b.Number {
-			return fmt.Errorf("%s and %s are both shard %d of the same scramble, but they aren't identical, so at least one of them was changed after it was made; try again without one of them", from[conflict.First], from[conflict.Other], a.Number)
+			return friendly{fmt.Sprintf("%s and %s are both shard %d of the same scramble, but they aren't identical, so at least one of them was changed after it was made; try again without one of them", from[conflict.First], from[conflict.Other], a.Number), err}
 		}
-		return fmt.Errorf("%s and %s say they come from the same scramble but disagree about how it was made, so at least one of them was changed after it was made; try again without one of them", from[conflict.First], from[conflict.Other])
+		return friendly{fmt.Sprintf("%s and %s say they come from the same scramble but disagree about how it was made, so at least one of them was changed after it was made; try again without one of them", from[conflict.First], from[conflict.Other]), err}
 	case errors.Is(err, shard.ErrMismatch):
-		return errors.New("these shards don't fit together: at least one of them was changed after it was made, so openxor can't rebuild the original. If you have other shards from the same scramble, try those")
+		return friendly{"these shards don't fit together: at least one of them was changed after it was made, so openxor can't rebuild the original. If you have other shards from the same scramble, try those", err}
 	case errors.Is(err, shard.ErrFormat):
-		return errors.New("these shards fit together, but what they hold isn't in openxor's format, so openxor won't restore it")
+		return friendly{"these shards fit together, but what they hold isn't in openxor's format, so openxor won't restore it", err}
 	}
 	return err
 }
@@ -727,6 +826,9 @@ func writeFolder(top string, entries []folderEntry) error {
 			return err
 		}
 		_, err = f.Write(e.data)
+		if err == nil {
+			err = f.Sync()
+		}
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
@@ -746,10 +848,15 @@ func restoreFolder(dir string, s shard.Secret) (string, int, [][2]string, error)
 	if err != nil {
 		return "", 0, nil, err
 	}
+	defer func() {
+		for _, e := range entries {
+			clear(e.data)
+		}
+	}()
 	top := filepath.Join(dir, localFileName(s.Name))
 	if err := os.Mkdir(top, 0o700); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return "", 0, nil, fmt.Errorf("%s already exists; openxor won't overwrite it. Choose another folder with --out", top)
+			return "", 0, nil, fmt.Errorf("%s already exists, and openxor never overwrites anything; move it, or choose another folder to save in", top)
 		}
 		return "", 0, nil, err
 	}

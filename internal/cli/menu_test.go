@@ -264,8 +264,8 @@ func TestMenuFirstOpen(t *testing.T) {
 func TestMenuContactVaultGoBack(t *testing.T) {
 	dir, pickup := newPair(t)
 	t.Chdir(dir)
-	// Jamie picks sam.oxv (2) by mistake, goes back (2), then quits (5).
-	_, errOut, code := runScript(t, newScript("2", "2", "5"))
+	// Jamie picks sam.oxv (2) by mistake, goes back (2), then quits (q).
+	_, errOut, code := runScript(t, newScript("2", "2", "q"))
 	if code != 0 || !strings.Contains(errOut, "If you made it for a contact, don't open it") {
 		t.Fatalf("menu: code %d\n%s", code, errOut)
 	}
