@@ -91,7 +91,7 @@ func openWithin(path string, limit time.Duration) (collector, error) {
 		return o.c, o.err
 	case <-timer.C:
 		close(late)
-		return nil, fmt.Errorf("%w within %.0f seconds. %s", errNoOpen, limit.Seconds(), whyNoOpen(path, runtime.GOOS))
+		return nil, fmt.Errorf("%w within %g seconds. %s", errNoOpen, limit.Seconds(), whyNoOpen(path, runtime.GOOS))
 	}
 }
 
