@@ -122,6 +122,6 @@ python3 scripts/build_site.py
 wrangler pages deploy dist/site --project-name openxor --branch main
 ```
 
-## Author
+## Author and licence
 
-An experimental personal project by Jamieson O'Reilly.
+An experimental personal project by Jamieson O'Reilly, released under the [Apache License 2.0](LICENSE).
