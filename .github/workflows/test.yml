@@ -82,11 +82,19 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      # Each system builds different files, so every release target is checked. If go list
+      # itself fails, the step fails, rather than finding nothing and passing.
       - name: No networking code
+        env:
+          CGO_ENABLED: "0"
         run: |
-          bad="$(go list -deps ./... | grep -E '^(net|net/.*|crypto/tls)$' || true)"
-          if [ -n "$bad" ]; then echo "openxor must not import networking packages:"; echo "$bad"; exit 1; fi
-          echo "ok  no networking packages anywhere in openxor's dependencies"
+          set -euo pipefail
+          for target in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64 linux/amd64 linux/arm64; do
+            deps="$(GOOS="${target%/*}" GOARCH="${target#*/}" go list -deps ./...)"
+            bad="$(printf '%s\n' "$deps" | grep -E '^(net|net/.*|crypto/tls)$' || true)"
+            if [ -n "$bad" ]; then echo "openxor must not import networking packages on $target:"; echo "$bad"; exit 1; fi
+            echo "ok  $target: no networking packages anywhere in openxor's dependencies"
+          done
 
       - name: Build every target
         env:

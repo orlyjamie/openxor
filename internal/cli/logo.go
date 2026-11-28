@@ -8,8 +8,6 @@ import (
 	"io"
 	"os"
 	"runtime"
-
-	"golang.org/x/term"
 )
 
 // logo is the openxor logo drawn in block characters, 56 columns by 6 lines.
@@ -48,7 +46,7 @@ func showLogo(stdout io.Writer) bool {
 	if !ok {
 		return false
 	}
-	return logoAllowed(term.IsTerminal(int(f.Fd())), os.Getenv("NO_COLOR"), os.Getenv("TERM"), func() bool { return modernConsole(f) })
+	return logoAllowed(isTerminal(f), os.Getenv("NO_COLOR"), os.Getenv("TERM"), func() bool { return modernConsole(f) })
 }
 
 // logoAllowed decides whether to draw the logo. It needs a terminal, so the

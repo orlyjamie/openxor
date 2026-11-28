@@ -89,7 +89,7 @@ func TestSelftestFailures(t *testing.T) {
 
 // TestGenerateStopsOnBadRandomness checks that openxor generate reads its
 // randomness through the health tests, and that when they fail it stops
-// without recording a contact or leaving the contact's vault behind (white
+// without leaving behind either of the vaults it had just created (white
 // paper section 5).
 func TestGenerateStopsOnBadRandomness(t *testing.T) {
 	dir := t.TempDir()
@@ -108,11 +108,13 @@ func TestGenerateStopsOnBadRandomness(t *testing.T) {
 	if out != "" {
 		t.Errorf("generate showed a pickup code although it stopped: %q", out)
 	}
-	if _, err := os.Stat(sam); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the contact's vault was left behind: %v", err)
+	for _, path := range []string{sam, jamie} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was left behind: %v", filepath.Base(path), err)
+		}
 	}
-	if out, errOut, code := run(t, "", "status", "--vault", jamie, "--password-file", pw); code != 0 || !strings.Contains(out, "no contacts yet") {
-		t.Fatalf("status after generate stopped: code %d\n%s%s", code, out, errOut)
+	if !strings.Contains(errOut, "were removed again") {
+		t.Errorf("generate should say it removed both vaults again:\n%s", errOut)
 	}
 
 	// With working randomness, the same command then succeeds.

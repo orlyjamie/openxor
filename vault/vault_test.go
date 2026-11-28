@@ -3,12 +3,18 @@
 package vault
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"openxor.com/message"
 )
@@ -277,7 +283,13 @@ func TestTamperedChunk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.WriteAt([]byte{0x55}, c.Out.Start+100); err != nil {
+	// Flip some bits of one stored byte, so it always differs from before.
+	b := make([]byte, 1)
+	if _, err := f.ReadAt(b, c.Out.Start+100); err != nil {
+		t.Fatal(err)
+	}
+	b[0] ^= 0x55
+	if _, err := f.WriteAt(b, c.Out.Start+100); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
@@ -321,6 +333,195 @@ func TestDamagedTableNeverReusesBytes(t *testing.T) {
 	}
 	if off != 96 {
 		t.Fatalf("Take returned offset %d; bytes at 48 were already used, so it must skip to 96", off)
+	}
+}
+
+func TestOpenTwice(t *testing.T) {
+	p := newPair(t, 64, 64)
+	// Both vaults are open: Jamie's, and Sam's, which was just created.
+	for _, path := range []string{p.pathA, p.pathB} {
+		if _, err := Open(path, []byte(jamiePassword)); !errors.Is(err, ErrInUse) {
+			t.Errorf("%s: opening it a second time: got %v, want ErrInUse", filepath.Base(path), err)
+		}
+		if info, err := Inspect(path); err != nil || !info.InUse {
+			t.Errorf("%s: Inspect while it is open: %+v, %v", filepath.Base(path), info, err)
+		}
+	}
+
+	// Once closed, it opens again straight away, and Inspect doesn't keep it locked.
+	p.a.Close()
+	if info, err := Inspect(p.pathA); err != nil || info.InUse {
+		t.Fatalf("Inspect after closing: %+v, %v", info, err)
+	}
+	a, err := Open(p.pathA, []byte(jamiePassword))
+	if err != nil {
+		t.Fatalf("opening again after closing: %v", err)
+	}
+	defer a.Close()
+
+	// The emergency wipe never waits for the lock: it works on an open vault.
+	if err := Destroy(p.pathA); err != nil {
+		t.Fatalf("Destroy while the vault is open: %v", err)
+	}
+}
+
+// TestHoldOpen isn't a test on its own. TestOpenInAnotherProgram runs this
+// test program a second time with OPENXOR_TEST_HOLD set to a vault, which it
+// keeps open until its input ends.
+func TestHoldOpen(t *testing.T) {
+	path := os.Getenv("OPENXOR_TEST_HOLD")
+	if path == "" {
+		t.Skip("runs only as the second program of TestOpenInAnotherProgram")
+	}
+	v, err := Open(path, []byte(jamiePassword))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	fmt.Println("open")
+	io.Copy(io.Discard, os.Stdin)
+}
+
+func TestOpenInAnotherProgram(t *testing.T) {
+	p := newPair(t, 64, 64)
+	p.a.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHoldOpen$")
+	cmd.Env = append(os.Environ(), "OPENXOR_TEST_HOLD="+p.pathA)
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	hold, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// The second program says "open" once it has the vault open.
+	var said bytes.Buffer
+	opened := false
+	for sc := bufio.NewScanner(out); !opened && sc.Scan(); {
+		opened = sc.Text() == "open"
+		fmt.Fprintln(&said, sc.Text())
+	}
+	if opened {
+		if _, err := Open(p.pathA, []byte(jamiePassword)); !errors.Is(err, ErrInUse) {
+			t.Errorf("opening a vault another program has open: got %v, want ErrInUse", err)
+		}
+		if info, err := Inspect(p.pathA); err != nil || !info.InUse {
+			t.Errorf("Inspect while another program has it open: %+v, %v", info, err)
+		}
+	}
+	hold.Close()
+	if err := cmd.Wait(); err != nil || !opened {
+		t.Fatalf("the second program: %v\n%s%s", err, said.String(), errOut.String())
+	}
+	a, err := Open(p.pathA, []byte(jamiePassword))
+	if err != nil {
+		t.Fatalf("opening after the other program closed it: %v", err)
+	}
+	a.Close()
+}
+
+// A MakePair that fails leaves both vaults as they were, file sizes included,
+// and a pair can be made with them afterwards.
+func TestMakePairFails(t *testing.T) {
+	p := newPair(t, 4096, 4096)
+	alex, err := Create(filepath.Join(t.TempDir(), "alex.oxv"), []byte("alex"), testSettings, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer alex.Close()
+	sizes := func() (int64, int64) {
+		t.Helper()
+		sa, err := p.a.f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sx, err := alex.f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sa.Size(), sx.Size()
+	}
+	sizeA, sizeAlex := sizes()
+
+	// The randomness breaks down after one chunk and a bit.
+	broken := io.MultiReader(io.LimitReader(rand.Reader, ChunkSize+16), iotest.ErrReader(errors.New("the randomness broke down")))
+	if err := MakePair(p.a, alex, "alex", "jamie", 4*ChunkSize, 4*ChunkSize, broken, 0); err == nil {
+		t.Fatal("MakePair succeeded with broken randomness")
+	}
+	if a, x := sizes(); a != sizeA || x != sizeAlex {
+		t.Errorf("file sizes after a failed MakePair: %d and %d, want %d and %d", a, x, sizeA, sizeAlex)
+	}
+	if got := p.a.Contacts(); len(got) != 1 || got[0].Name != "sam" {
+		t.Errorf("Jamie's contacts after a failed MakePair: %+v", got)
+	}
+	if got := alex.Contacts(); len(got) != 0 {
+		t.Errorf("Alex's contacts after a failed MakePair: %+v", got)
+	}
+
+	a := reopen(t, p.a, p.pathA, jamiePassword)
+	if got := a.Contacts(); len(got) != 1 || got[0].Name != "sam" {
+		t.Fatalf("Jamie's contacts after reopening: %+v", got)
+	}
+	if err := MakePair(a, alex, "alex", "jamie", 4096, 4096, rand.Reader, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := receive(alex, "jamie", send(t, a, "alex", "I'll be back")); err != nil || got != "I'll be back" {
+		t.Fatalf("Alex: %q, %v", got, err)
+	}
+}
+
+// A MakePair that fails while recording the contact, here because one vault
+// has no room left in its table for another long name, records it in neither
+// vault, not even in Sam's, which is saved first, and gives back the space the
+// new pads took.
+func TestMakePairTableFull(t *testing.T) {
+	long := strings.Repeat("x", 4000)
+	for _, fullVault := range []string{"jamie", "sam"} {
+		p := newPair(t, 16, 16)
+		size := func(v *Vault) int64 {
+			t.Helper()
+			st, err := v.f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return st.Size()
+		}
+		var sizeA, sizeB int64
+		var contactsA, contactsB int
+		var err error
+		for i := 0; err == nil && i < 100; i++ {
+			nameOnA, nameOnB := fmt.Sprintf("a%d", i), fmt.Sprintf("b%d", i)
+			if fullVault == "jamie" {
+				nameOnA = long + nameOnA
+			} else {
+				nameOnB = long + nameOnB
+			}
+			sizeA, sizeB = size(p.a), size(p.b)
+			contactsA, contactsB = len(p.a.Contacts()), len(p.b.Contacts())
+			err = MakePair(p.a, p.b, nameOnA, nameOnB, 16, 16, rand.Reader, 0)
+		}
+		if !errors.Is(err, ErrTableFull) {
+			t.Fatalf("%s's table full: got %v, want ErrTableFull", fullVault, err)
+		}
+		if a, b := size(p.a), size(p.b); a != sizeA || b != sizeB {
+			t.Errorf("%s's table full: file sizes %d and %d, want %d and %d", fullVault, a, b, sizeA, sizeB)
+		}
+		if a, b := len(p.a.Contacts()), len(p.b.Contacts()); a != contactsA || b != contactsB {
+			t.Errorf("%s's table full: %d and %d contacts, want %d and %d", fullVault, a, b, contactsA, contactsB)
+		}
+
+		// Opened again, both vaults still have only the contacts made before.
+		a := reopen(t, p.a, p.pathA, jamiePassword)
+		b := reopen(t, p.b, p.pathB, pickupCode)
+		if na, nb := len(a.Contacts()), len(b.Contacts()); na != contactsA || nb != contactsB {
+			t.Errorf("%s's table full: after reopening, %d and %d contacts, want %d and %d", fullVault, na, nb, contactsA, contactsB)
+		}
 	}
 }
 

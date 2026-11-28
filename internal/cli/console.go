@@ -13,8 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"golang.org/x/term"
+	"unicode"
+	"unicode/utf8"
 )
 
 // console is the terminal a person is typing at. Everything openxor asks
@@ -22,6 +22,13 @@ import (
 type console interface {
 	// readLine reads one typed line, without its line ending.
 	readLine() (string, error)
+
+	// readLines reads typed or pasted lines and passes each one, without its
+	// line ending, to more, until more returns false or the input ends. At
+	// the end of the input (Ctrl-D) it passes on any line not yet finished
+	// with Enter, then returns io.EOF. Long lines arrive whole: see
+	// lineEditor.
+	readLines(more func(line string) bool) error
 
 	// readHidden reads one typed line without showing it on the screen.
 	readHidden() ([]byte, error)
@@ -75,12 +82,11 @@ func (t tty) readLine() (string, error) {
 }
 
 func (t tty) readHidden() ([]byte, error) {
-	return term.ReadPassword(int(t.f.Fd()))
+	return readPassword(t.f)
 }
 
 func (t tty) keys() (<-chan struct{}, func(), error) {
-	fd := int(t.f.Fd())
-	old, err := term.MakeRaw(fd)
+	restoreTerminal, err := makeRaw(t.f)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -116,7 +122,7 @@ func (t tty) keys() (<-chan struct{}, func(), error) {
 		once.Do(func() {
 			signal.Stop(sig)
 			close(done)
-			term.Restore(fd, old)
+			restoreTerminal()
 		})
 	}
 	return pressed, restore, nil
@@ -124,6 +130,177 @@ func (t tty) keys() (<-chan struct{}, func(), error) {
 
 func (t tty) after(d time.Duration) <-chan time.Time {
 	return time.After(d)
+}
+
+// eachLine passes the lines readLine returns to more, as readLines does.
+func eachLine(readLine func() (string, error), more func(line string) bool) error {
+	for {
+		line, err := readLine()
+		if err != nil {
+			return err
+		}
+		if !more(line) {
+			return nil
+		}
+	}
+}
+
+// readToEnd reads stdin until it ends. A terminal is read with its line mode
+// switched off where openxor knows how, so that a long pasted line arrives
+// whole (see lineEditor); there the lines are joined with line breaks.
+func readToEnd(stdin io.Reader) ([]byte, error) {
+	if t, ok := consoleFor(stdin).(tty); ok {
+		return t.readToEnd()
+	}
+	return io.ReadAll(stdin)
+}
+
+// lineEditor edits typed lines itself, for a terminal whose line mode is
+// switched off. In line mode the terminal keeps each line until Enter is
+// pressed, with room for only about 1024 characters on macOS and 4096 on
+// Linux, so a long message pasted as one line would be cut short.
+//
+// It shows each character typed, and handles the keys that delete the last
+// character (Backspace), the last word (Ctrl-W) or the whole line (Ctrl-U).
+// Ctrl-D ends the input and Ctrl-C stops openxor. Arrow keys, and other keys
+// that send escape sequences, do nothing.
+type lineEditor struct {
+	echo io.Writer
+	line []byte
+
+	// The terminal's own keys for erasing a character, the line and a word,
+	// ending the input and stopping; -1 where it has none.
+	erase, kill, word, eof, intr int
+
+	// esc is 1 just after Esc and 2 inside an escape sequence.
+	esc int
+
+	// cr is set just after a carriage return, so that a line ending of CR
+	// and LF counts once.
+	cr bool
+}
+
+// newLineEditor returns a lineEditor that shows what is typed on echo, using
+// the terminal's keys for erasing a character, the line and a word, ending
+// the input and stopping. A key that is 0 or 0xff is switched off.
+func newLineEditor(echo io.Writer, erase, kill, word, eof, intr byte) *lineEditor {
+	key := func(b byte) int {
+		if b == 0 || b == 0xff {
+			return -1
+		}
+		return int(b)
+	}
+	return &lineEditor{echo: echo, erase: key(erase), kill: key(kill), word: key(word), eof: key(eof), intr: key(intr)}
+}
+
+// run reads keys from r one byte at a time, so nothing after the last line
+// is taken from whatever reads r next, and passes each finished line to
+// more, as readLines does.
+func (e *lineEditor) run(r io.Reader, more func(line string) bool) error {
+	b := make([]byte, 1)
+	for {
+		n, err := r.Read(b)
+		if n == 1 {
+			var done bool
+			if done, err = e.press(b[0]); done {
+				line := string(e.line)
+				e.line = e.line[:0]
+				if !more(line) {
+					return nil
+				}
+				continue
+			}
+		} else if err == nil {
+			err = io.EOF
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) && len(e.line) > 0 {
+				more(string(e.line))
+			}
+			return err
+		}
+	}
+}
+
+// press handles one byte typed or pasted. It reports done when Enter
+// finishes the line, and returns io.EOF when the input ends or errQuit
+// when Ctrl-C stops openxor.
+func (e *lineEditor) press(b byte) (done bool, err error) {
+	cr := e.cr
+	e.cr = false
+	switch e.esc {
+	case 1:
+		e.esc = 0
+		if b == '[' || b == 'O' {
+			e.esc = 2
+		}
+		return false, nil
+	case 2:
+		if b >= 0x40 && b <= 0x7e {
+			e.esc = 0
+		}
+		return false, nil
+	}
+	switch k := int(b); {
+	case b == '\r':
+		e.cr = true
+		e.show("\r\n")
+		return true, nil
+	case b == '\n':
+		if cr {
+			return false, nil
+		}
+		e.show("\r\n")
+		return true, nil
+	case k == e.eof:
+		if len(e.line) > 0 {
+			e.show("\r\n")
+		}
+		return false, io.EOF
+	case k == e.intr:
+		e.show("\r\n")
+		return false, errQuit
+	case k == e.erase || b == 0x7f || b == '\b':
+		e.rubout(1)
+	case k == e.word:
+		// Erase the spaces at the end of the line, then the word before them.
+		n, i := 0, len(e.line)
+		for _, inWord := range []bool{false, true} {
+			for i > 0 {
+				r, size := utf8.DecodeLastRune(e.line[:i])
+				if unicode.IsSpace(r) == inWord {
+					break
+				}
+				i -= size
+				n++
+			}
+		}
+		e.rubout(n)
+	case k == e.kill:
+		e.rubout(utf8.RuneCount(e.line))
+	case b == 0x1b:
+		e.esc = 1
+	case b < ' ' && b != '\t':
+		// Other control keys do nothing.
+	default:
+		e.line = append(e.line, b)
+		e.echo.Write([]byte{b})
+	}
+	return false, nil
+}
+
+// show writes s to the terminal.
+func (e *lineEditor) show(s string) {
+	io.WriteString(e.echo, s)
+}
+
+// rubout erases the last n characters of the line, on the screen too.
+func (e *lineEditor) rubout(n int) {
+	for ; n > 0 && len(e.line) > 0; n-- {
+		_, size := utf8.DecodeLastRune(e.line)
+		e.line = e.line[:len(e.line)-size]
+		e.show("\b \b")
+	}
 }
 
 // ask shows prompt and returns the line typed, without surrounding spaces.

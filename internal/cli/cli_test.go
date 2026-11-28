@@ -4,11 +4,14 @@ package cli
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"openxor.com/message"
 	"openxor.com/vault"
 )
 
@@ -182,5 +185,135 @@ func TestParseSize(t *testing.T) {
 		if _, err := parseSize(in); err == nil {
 			t.Errorf("parseSize(%q) should fail", in)
 		}
+	}
+}
+
+// A generate that fails removes every vault file it created, and says exactly
+// what was and wasn't changed.
+func TestGenerateFailsCleanly(t *testing.T) {
+	dir := t.TempDir()
+	pw := writeFile(t, dir, "jamie.pw", jamiePW+"\n")
+	jamie, sam, alex := filepath.Join(dir, "jamie.oxv"), filepath.Join(dir, "sam.oxv"), filepath.Join(dir, "alex.oxv")
+	generate := func(contact, contactVault string) (string, int) {
+		t.Helper()
+		_, errOut, code := run(t, "", "generate", "--vault", jamie, "--name", "jamie", "--contact", contact,
+			"--contact-vault", contactVault, "--size", "64KB", "--password-file", pw)
+		return errOut, code
+	}
+	gone := func(path string) bool {
+		_, err := os.Stat(path)
+		return errors.Is(err, os.ErrNotExist)
+	}
+
+	// The contact's vault can't be created, in a folder that isn't there, so
+	// Jamie's vault, which this run created, is removed again.
+	errOut, code := generate("sam", filepath.Join(dir, "missing", "sam.oxv"))
+	if code != 1 || !gone(jamie) || !strings.Contains(errOut, "couldn't be created") || !strings.Contains(errOut, jamie+", which openxor had just created, was removed again.") {
+		t.Errorf("contact's vault can't be created: code %d, jamie.oxv gone: %v\n%s", code, gone(jamie), errOut)
+	}
+
+	// With Jamie's vault there before, a failure leaves it as it was, down to
+	// its size on the drive.
+	if errOut, code := generate("sam", sam); code != 0 {
+		t.Fatalf("generate: %s", errOut)
+	}
+	before, err := os.Stat(jamie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := systemRandom
+	systemRandom = stuck{}
+	errOut, code = generate("alex", alex)
+	systemRandom = saved
+	after, err := os.Stat(jamie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 1 || !gone(alex) || after.Size() != before.Size() {
+		t.Errorf("broken randomness: code %d, alex.oxv gone: %v, jamie.oxv %d bytes, was %d\n%s", code, gone(alex), after.Size(), before.Size(), errOut)
+	}
+	for _, want := range []string{"failed a health test", alex + ", which openxor had just created, was removed again.", "Your vault " + jamie + " is as it was."} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("broken randomness: the error should say %q:\n%s", want, errOut)
+		}
+	}
+
+	// A contact's vault that's already there: nothing is created or changed.
+	errOut, code = generate("alex", sam)
+	if code != 1 || !strings.Contains(errOut, "already exists, and openxor won't overwrite it") || !strings.Contains(errOut, "Your vault "+jamie+" is as it was.") || strings.Contains(errOut, "removed") {
+		t.Errorf("contact's vault already there: code %d\n%s", code, errOut)
+	}
+	if info, err := vault.Inspect(sam); err != nil || !info.Pickup {
+		t.Errorf("sam.oxv was changed: %+v, %v", info, err)
+	}
+	if out, _, _ := run(t, "", "status", "--vault", jamie, "--password-file", pw); !strings.Contains(out, "sam: 64.0 KB") || strings.Contains(out, "alex") {
+		t.Errorf("Jamie's contacts after the failures:\n%s", out)
+	}
+}
+
+// send --out refuses a file that's already there, or can't be made, before
+// any pad is used.
+func TestSendOutRefused(t *testing.T) {
+	dir := setUpPair(t)
+	jamie, pw := filepath.Join(dir, "jamie.oxv"), filepath.Join(dir, "jamie.pw")
+	taken := writeFile(t, dir, "taken.oxr", "keep me")
+	for _, out := range []string{taken, filepath.Join(dir, "no such folder", "msg.oxr")} {
+		_, errOut, code := run(t, "Hasta la vista, baby\n", "send", "--vault", jamie, "--to", "sam", "--out", out, "--password-file", pw)
+		if code != 1 || !strings.Contains(errOut, "no pad was used") {
+			t.Errorf("--out %s: code %d\n%s", out, code, errOut)
+		}
+	}
+	if b, err := os.ReadFile(taken); err != nil || string(b) != "keep me" {
+		t.Errorf("the file already there was changed: %q, %v", b, err)
+	}
+
+	// A file that appears after the first check is refused too, still
+	// before any pad is used.
+	v, err := vault.Open(jamie, []byte(jamiePW))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	p := message.Plain{Kind: message.KindText, Content: []byte("Hasta la vista, baby")}
+	if err := sendPlain(v, "sam", p, delivery{out: taken}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "no pad was used") {
+		t.Errorf("sendPlain to a file that's already there: %v", err)
+	}
+	if c := v.Contacts(); len(c) != 1 || c[0].SendLeft != c[0].SendSize {
+		t.Errorf("pad was used: %+v", c)
+	}
+}
+
+// A vault that another openxor has open is refused with a plain message,
+// before any password is asked for.
+func TestVaultOpenElsewhere(t *testing.T) {
+	t.Chdir(setUpPair(t))
+	v, err := vault.Open("jamie.oxv", []byte(jamiePW))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	const says = "jamie.oxv is open in another openxor window. Close that one first"
+
+	// There is no terminal and no password file here, so this would fail
+	// differently if it asked for the password.
+	if _, errOut, code := run(t, "", "status", "--vault", "jamie.oxv"); code != 1 || !strings.Contains(errOut, says) {
+		t.Errorf("status: code %d\n%s", code, errOut)
+	}
+	if _, errOut, code := run(t, "", "generate", "--vault", "jamie.oxv", "--name", "jamie", "--contact", "alex",
+		"--contact-vault", "alex.oxv", "--size", "16KB", "--password-file", "jamie.pw"); code != 1 || !strings.Contains(errOut, says) {
+		t.Errorf("generate: code %d\n%s", code, errOut)
+	}
+	if _, err := os.Stat("alex.oxv"); err == nil {
+		t.Error("generate made a contact's vault although the user's vault was open elsewhere")
+	}
+	// The menu says so, then lists the vaults again: quit (5).
+	if _, errOut, code := runScript(t, newScript("1", "5")); code != 0 || !strings.Contains(errOut, says) || strings.Contains(errOut, "Unlocked") {
+		t.Errorf("menu: code %d\n%s", code, errOut)
+	}
+
+	// Once the other one closes it, it opens again.
+	v.Close()
+	if out, errOut, code := run(t, "", "status", "--vault", "jamie.oxv", "--password-file", "jamie.pw"); code != 0 || !strings.Contains(out, "sam") {
+		t.Errorf("status after the other one closed: code %d\n%s", code, errOut)
 	}
 }
