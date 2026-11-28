@@ -106,12 +106,13 @@ func cmdSelftest(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 }
 
 // wrap breaks text into lines of at most width characters, at spaces, and
-// keeps the line breaks it already has.
+// keeps the line breaks it already has. It never breaks a line inside
+// "P = NP".
 func wrap(text string, width int) []string {
 	var lines []string
 	for _, para := range strings.Split(text, "\n") {
 		line := ""
-		for _, word := range strings.Fields(para) {
+		for _, word := range wordsOf(para) {
 			switch {
 			case line == "":
 				line = word
@@ -125,6 +126,22 @@ func wrap(text string, width int) []string {
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+// wordsOf splits text at spaces, but keeps "P = NP" and what follows it,
+// such as "P = NP-proof", together as one word.
+func wordsOf(text string) []string {
+	f := strings.Fields(text)
+	var out []string
+	for i := 0; i < len(f); i++ {
+		if f[i] == "P" && i+2 < len(f) && f[i+1] == "=" && strings.HasPrefix(f[i+2], "NP") {
+			out = append(out, f[i]+" = "+f[i+2])
+			i += 2
+			continue
+		}
+		out = append(out, f[i])
+	}
+	return out
 }
 
 // knownResults checks the one-time MAC and the message format against the
