@@ -52,7 +52,7 @@ jobs:
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then
-            echo "These files need gofmt:"; echo "$unformatted"; exit 1
+            echo "These files need gofmt:"; echo "$unformatted"; gofmt -d .; exit 1
           fi
 
       - name: Vet
