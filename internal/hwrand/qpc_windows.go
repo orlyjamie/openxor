@@ -5,16 +5,19 @@ package hwrand
 import (
 	"syscall"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 // Go's monotonic clock on Windows reads the system's interrupt time, which
 // moves only at each timer interrupt, every 0.5 to 15.6 ms: far too coarse to
 // see timing jitter. QueryPerformanceCounter is the finest clock Windows
 // offers programs, typically 10 MHz (100 ns).
+//
+// openxor calls Windows through the standard library's syscall package, not
+// golang.org/x/sys/windows, which brings in Go's networking code.
+// kernel32.dll is one of Windows' known DLLs, so this always loads the copy
+// in the Windows system folder, never a file of the same name elsewhere.
 var (
-	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	qpc      = kernel32.NewProc("QueryPerformanceCounter").Addr()
 	qpcHz    = qpcFrequency()
 )

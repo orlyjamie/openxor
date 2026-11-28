@@ -6,10 +6,47 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
+
+// The serial port calls the syscall package lacks, from kernel32.dll (see
+// qpc_windows.go).
+var (
+	procGetCommState    = kernel32.NewProc("GetCommState")
+	procSetCommState    = kernel32.NewProc("SetCommState")
+	procSetCommTimeouts = kernel32.NewProc("SetCommTimeouts")
+)
+
+// dcb is the Windows DCB structure, which sets up a serial port:
+// https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-dcb
+type dcb struct {
+	DCBlength  uint32
+	BaudRate   uint32
+	Flags      uint32
+	wReserved  uint16
+	XonLim     uint16
+	XoffLim    uint16
+	ByteSize   uint8
+	Parity     uint8
+	StopBits   uint8
+	XonChar    byte
+	XoffChar   byte
+	ErrorChar  byte
+	EofChar    byte
+	EvtChar    byte
+	wReserved1 uint16
+}
+
+// commTimeouts is the Windows COMMTIMEOUTS structure:
+// https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-commtimeouts
+type commTimeouts struct {
+	ReadIntervalTimeout         uint32
+	ReadTotalTimeoutMultiplier  uint32
+	ReadTotalTimeoutConstant    uint32
+	WriteTotalTimeoutMultiplier uint32
+	WriteTotalTimeoutConstant   uint32
+}
 
 // DCB flags (the bit fields of the Windows DCB structure).
 const (
@@ -17,6 +54,22 @@ const (
 	dtrControlEnable = 1 << 4
 	rtsControlEnable = 1 << 12
 )
+
+// commCall calls the serial port function p on the port h with the
+// structure at arg, and returns the error Windows reports if it fails.
+func commCall(p *syscall.LazyProc, h syscall.Handle, arg unsafe.Pointer) error {
+	if err := p.Find(); err != nil {
+		return err
+	}
+	r, _, err := p.Call(uintptr(h), uintptr(arg))
+	if r != 0 {
+		return nil
+	}
+	if errno, ok := err.(syscall.Errno); ok && errno == 0 {
+		return syscall.EINVAL
+	}
+	return err
+}
 
 // openDevice opens path for reading. COM1 to COM256 are opened as \\.\COMn,
 // which Windows needs from COM10 up. A serial port is set to 8-bit bytes with
@@ -31,29 +84,30 @@ func openDevice(path string) (collector, error) {
 	if isCOM(path) {
 		name = `\\.\` + path
 	}
-	p, err := windows.UTF16PtrFromString(name)
+	p, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := syscall.CreateFile(p, syscall.GENERIC_READ, 0, nil, syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	d := &device{}
-	var dcb windows.DCB
-	dcb.DCBlength = uint32(unsafe.Sizeof(dcb))
-	if windows.GetCommState(h, &dcb) == nil {
-		dcb.BaudRate = 115200
-		dcb.Flags = dcbBinary | dtrControlEnable | rtsControlEnable
-		dcb.ByteSize = 8
-		dcb.Parity = 0   // NOPARITY
-		dcb.StopBits = 0 // ONESTOPBIT
-		if err := windows.SetCommState(h, &dcb); err != nil {
-			windows.CloseHandle(h)
+	var state dcb
+	state.DCBlength = uint32(unsafe.Sizeof(state))
+	if commCall(procGetCommState, h, unsafe.Pointer(&state)) == nil {
+		state.BaudRate = 115200
+		state.Flags = dcbBinary | dtrControlEnable | rtsControlEnable
+		state.ByteSize = 8
+		state.Parity = 0   // NOPARITY
+		state.StopBits = 0 // ONESTOPBIT
+		if err := commCall(procSetCommState, h, unsafe.Pointer(&state)); err != nil {
+			syscall.CloseHandle(h)
 			return nil, &os.PathError{Op: "set up serial port", Path: path, Err: err}
 		}
-		if err := windows.SetCommTimeouts(h, &windows.CommTimeouts{ReadTotalTimeoutConstant: 1000}); err != nil {
-			windows.CloseHandle(h)
+		timeouts := commTimeouts{ReadTotalTimeoutConstant: 1000}
+		if err := commCall(procSetCommTimeouts, h, unsafe.Pointer(&timeouts)); err != nil {
+			syscall.CloseHandle(h)
 			return nil, &os.PathError{Op: "set up serial port", Path: path, Err: err}
 		}
 		d.waits = true
