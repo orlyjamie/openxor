@@ -400,15 +400,20 @@ func TestCloseClearsLateBlocks(t *testing.T) {
 }
 
 // TestWhyNoOpen checks what openxor says when a USB generator doesn't open in
-// time: on a Mac, it names the /dev/cu version of a /dev/tty port.
+// time: on a Mac, it names the /dev/cu version of a /dev/tty port, and on
+// Windows, which waits for neither a port's signals nor a pipe's writer, it
+// doesn't blame either.
 func TestWhyNoOpen(t *testing.T) {
 	if got := whyNoOpen("/dev/tty.usbmodem1101", "darwin"); !strings.Contains(got, " /dev/cu.usbmodem1101, ") {
 		t.Errorf("a Mac's /dev/tty port: %q", got)
 	}
-	for _, goos := range []string{"darwin", "linux", "windows"} {
+	for _, goos := range []string{"darwin", "linux"} {
 		if got := whyNoOpen("/tmp/rng", goos); !strings.Contains(got, "named pipe") {
 			t.Errorf("%s: %q", goos, got)
 		}
+	}
+	if got := whyNoOpen("COM3", "windows"); strings.Contains(got, "named pipe") || strings.Contains(got, "signal") {
+		t.Errorf("windows: %q", got)
 	}
 }
 

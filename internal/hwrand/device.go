@@ -98,7 +98,8 @@ func openWithin(path string, limit time.Duration) (collector, error) {
 // whyNoOpen says what can make opening path wait on the system goos, and
 // what to use instead.
 func whyNoOpen(path, goos string) string {
-	if goos == "darwin" {
+	switch goos {
+	case "darwin":
 		if port, ok := strings.CutPrefix(path, "/dev/tty."); ok && port != "" {
 			return "On a Mac, opening a serial port by its /dev/tty name waits for a signal from the device " +
 				"that USB generators don't send. Use the port's /dev/cu name instead, /dev/cu." + port +
@@ -107,6 +108,12 @@ func whyNoOpen(path, goos string) string {
 		return "A serial port can wait like this for a signal that the generator never sends (on a Mac, use " +
 			"the port's /dev/cu name, which doesn't wait), and a named pipe waits until a program starts " +
 			"writing to it"
+	case "windows":
+		// Windows doesn't wait for a serial port's signals when it opens one,
+		// and a named pipe there opens at once or fails, so neither of the
+		// reasons above applies.
+		return "Windows was still waiting for the generator to answer. Unplug it, plug it in again and " +
+			"try once more"
 	}
 	return "A serial port can wait like this for a signal that the generator never sends, and a named pipe " +
 		"waits until a program starts writing to it"
