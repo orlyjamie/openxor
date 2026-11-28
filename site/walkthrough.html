@@ -315,8 +315,8 @@ const MENU = [
   "  4) Status",
   "  q) Quit and lock"
 ];
-const LINE = "oxr:mH5JypgSoPg4zzTSr2PoWoroR7FsWBQolVQOlNiuXhGe5WDNHVPIT8gkxyo23zBuuCV3DuWG0s3DRUSPgWqx2C0lX_SmSbg";
-const MSG = "Home safe. Drive is in the drawer.";
+const LINE = "oxr:AQAAAAAAAADl_u5rWUArYKZbKj6bc1CrgMEJ8GK1IftxFo9F3OBKwQd4haA6IvyCLl_Uc3zg77I";
+const MSG = "Hasta la vista, baby.";
 
 const STEPS = [
   { chapter: "At Jamie's place",
@@ -408,7 +408,7 @@ const STEPS = [
       await a.ask("> ", "", { think: 300 });
       await a.line("");
       await a.line(LINE, "hl");
-      await a.lines(["", ["✓ Copied. 80 pad bytes used, and already erased from this drive.", "ok"], ["  Paste it anywhere: a post, an email, a text.", "dim"]]);
+      await a.lines(["", ["✓ Copied. 64 pad bytes used, and already erased from this drive.", "ok"], ["  Paste it anywhere: a post, an email, a text.", "dim"]]);
       await a.ask("> ", "q");
       await a.line("Locked. Ejecting E:… done", "dim"); a.usb("S", false);
       await a.sleep(900);

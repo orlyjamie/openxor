@@ -3,3 +3,4 @@
 /dist/
 # wrangler writes a local cache here (Cloudflare account ID, project name); never commit it
 .wrangler/
+.claude/
