@@ -295,6 +295,13 @@ jobs:
             echo "::error::scripts/build_site.py accepted a release.json the workflow would refuse"
             exit 1
           fi
+          # It must also refuse one dated other than its commit, as a run on another day used to
+          # write. This checkout has the commit, so the date check can't be skipped here.
+          jq '.built = "2000-01-01"' out/files/release.json > "$RUNNER_TEMP/bad-date.json"
+          if python3 -I scripts/build_site.py --release "$RUNNER_TEMP/bad-date.json"; then
+            echo "::error::scripts/build_site.py accepted a release.json whose built date isn't its commit's date"
+            exit 1
+          fi
           # Without --release the page still says "No release yet".
           python3 -I scripts/build_site.py
           grep -qF '<script type="application/json" id="release">null</script>' dist/site/index.html
