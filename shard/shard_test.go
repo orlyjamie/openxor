@@ -567,15 +567,18 @@ func TestDecodeRefusesOddBlocks(t *testing.T) {
 }
 
 func FuzzParse(f *testing.F) {
-	shards, err := Scramble(Secret{Kind: Text, Content: []byte("fuzz")}, 2, 3, rand.Reader)
-	if err != nil {
-		f.Fatal(err)
+	// Small seeds: the fuzzer's minimizer takes time that grows with the square
+	// of an input's size, and real shards are at least 4 KB.
+	for _, s := range []Shard{
+		{Required: 2, Total: 3, Number: 1, Data: []byte("abcd")},
+		{Required: 255, Total: 255, Number: 255},
+	} {
+		b, err := s.MarshalBinary()
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b)
 	}
-	b, err := shards[0].MarshalBinary()
-	if err != nil {
-		f.Fatal(err)
-	}
-	f.Add(b)
 	f.Add([]byte("OXS1"))
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, b []byte) {
@@ -592,13 +595,11 @@ func FuzzParse(f *testing.F) {
 }
 
 func FuzzDecode(f *testing.F) {
-	for _, s := range []Secret{{Kind: Text, Content: []byte("fuzz")}, {Kind: File, Name: "a", Content: []byte("b")}} {
-		b, err := encode(s)
-		if err != nil {
-			f.Fatal(err)
-		}
-		f.Add(b[:len(b)-SumSize])
-	}
+	// Blocks without the zero bytes that pad real ones to at least 4 KB, which
+	// decode accepts too.
+	f.Add([]byte{byte(Text), 0, 4, 0, 0, 0, 0, 0, 0, 0, 'f', 'u', 'z', 'z'})
+	f.Add([]byte{byte(File), 1, 'a', 1, 0, 0, 0, 0, 0, 0, 0, 'b', 0, 0})
+	f.Add([]byte{byte(Folder), 2, 'd', 'r', 0, 0, 0, 0, 0, 0, 0, 0})
 	f.Fuzz(func(t *testing.T, body []byte) {
 		// Give every input a matching fingerprint, so decode looks past it.
 		sum := sha256.Sum256(body)

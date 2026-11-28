@@ -77,6 +77,7 @@ func TestScrambleAndUnscrambleAFile(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("scramble: %s", errOut)
 	}
+	t.Logf("scramble printed:\n%s%s", errOut, out)
 	names := outputLines(out)
 	want := []string{filepath.Join(shards, "taxes.pdf.shard-1-of-2.oxs"), filepath.Join(shards, "taxes.pdf.shard-2-of-2.oxs")}
 	if !slices.Equal(names, want) {
@@ -119,9 +120,11 @@ func TestScrambleAndUnscrambleAFile(t *testing.T) {
 	if err := os.Rename(names[1], renamed); err != nil {
 		t.Fatal(err)
 	}
-	if _, errOut, code := run(t, "", "unscramble", renamed, names[0], "--out", restored); code != 0 || !strings.Contains(errOut, "Rebuilt taxes.pdf") {
+	_, errOut, code = run(t, "", "unscramble", renamed, names[0], "--out", restored)
+	if code != 0 || !strings.Contains(errOut, "Rebuilt taxes.pdf") {
 		t.Fatalf("unscramble: code %d, %s", code, errOut)
 	}
+	t.Logf("unscramble printed:\n%s", errOut)
 	if got := string(readBytes(t, filepath.Join(restored, "taxes.pdf"))); got != content {
 		t.Fatalf("rebuilt file differs: %q", got)
 	}
@@ -175,6 +178,7 @@ func TestSpareShards(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "this needs 2 shards; you gave 1 that can be used") || !strings.Contains(errOut, "scrambled into 3 shards, and any 2 of them rebuild it") {
 		t.Fatalf("damaged shard without a spare: code %d, %s", code, errOut)
 	}
+	t.Logf("unscramble with a damaged shard and no spare printed:\n%s", errOut)
 }
 
 func TestDeliberatelyChangedShard(t *testing.T) {
