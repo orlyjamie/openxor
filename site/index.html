@@ -24,9 +24,9 @@
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; }
-  body { background: var(--bg); color: var(--fg); font: 16px/var(--lh) var(--mono); -webkit-font-smoothing: antialiased; padding: 0 20px 80px; }
+  body { background: var(--bg); color: var(--fg); font: 16px/var(--lh) var(--mono); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; text-size-adjust: 100%;  padding: 0 20px 80px; }
   a { color: inherit; text-decoration: none; }
-  .col { max-width: 76ch; }
+  .col { max-width: 76ch; margin: 0 auto; }
   p { margin: 0 0 var(--lh); }
   .dim { color: var(--dim); }
   header { margin-top: calc(var(--lh) * 2); }
@@ -53,7 +53,7 @@
   fieldset { border: 2px solid var(--fg); margin: 0 0 var(--lh); padding: var(--lh) 2ch; min-width: 0; }
   legend { margin: 0 auto; padding: 0 1ch; text-transform: uppercase; }
 
-  .pad { font-size: clamp(9.5px, 2.75vw, 16px); line-height: 1.25; }
+  .padin { overflow-x: auto; }
   .pad .hdr { display: flex; justify-content: space-between; gap: 2ch; flex-wrap: wrap; }
   .bytes { display: grid; grid-template-columns: repeat(16, 3ch); margin: 1.25em 0; }
   .bytes .used { color: var(--faint); }
@@ -75,17 +75,19 @@
   .steps { display: grid; grid-template-columns: 4ch 7ch 1fr; row-gap: var(--lh); }
   .steps .n { color: var(--dim); }
   pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .term { font-size: clamp(10px, 2.9vw, 16px); }
   .term .g { background: var(--fg); color: var(--bg); }
   .cursor { animation: blink 1.06s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
 
   ul.limits { margin: 0; padding: 0; list-style: none; }
+  code { font: inherit; background: var(--lab); padding: 0 1ch; }
+  ul.limits b { font-weight: normal; background: var(--lab); padding: 0 1ch; }
   ul.limits li { display: grid; grid-template-columns: 3ch 1fr; margin-bottom: var(--lh); }
 
   /* download */
   .rel { margin-bottom: var(--lh); }
-  .files .hash { display: block; color: var(--dim); padding: 0 1ch 0 4ch; background: var(--bg); white-space: pre; }
+  .files .hash { display: block; color: var(--dim); padding: 0 1ch 0 11ch; text-indent: -7ch; background: var(--bg); max-width: 49ch; }
+  .files .hash span { display: inline-block; text-indent: 0; margin-right: 1ch; }
   .files li + li { margin-top: 0; }
   .files .sz { color: var(--dim); margin-left: auto; padding-left: 2ch; white-space: nowrap; }
   .files li > a .tx, .files li > span.row .tx { flex: 1; display: flex; flex-wrap: wrap; column-gap: 1ch; }
@@ -97,18 +99,24 @@
   #liveOut { margin-bottom: var(--lh); }
   #liveOut:empty { display: none; }
 
-  footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--lab); padding: 0 20px; display: flex; justify-content: space-between; gap: 2ch; font-size: 14px; }
-  footer span:last-child { color: var(--dim); }
+  footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--lab); padding: 0 20px; }
+  footer .fin { max-width: 76ch; margin: 0 auto; display: flex; justify-content: space-between; gap: 2ch; }
+  footer .nav { display: flex; flex-shrink: 0; white-space: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -1ch; }
+  footer .nav::-webkit-scrollbar { display: none; }
+  footer .nav a { padding: 0 1ch; }
+  footer .nav a:hover, footer .nav a:focus-visible, footer .nav a[aria-current="page"] { background: var(--fg); color: var(--bg); outline: none; }
+  footer span:last-child { color: var(--dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 640px) { footer .nav { flex-shrink: 1; min-width: 0; } }
 
   @media (max-width: 640px) {
-    body { font-size: 14px; padding: 0 16px 80px; }
+    body { padding: 0 16px 80px; }
     .steps { grid-template-columns: 3ch 1fr; }
     .steps .w { grid-column: 2; }
     .steps .d { grid-column: 2; margin-top: calc(var(--lh) * -1); }
     fieldset { padding: var(--lh) 1ch; }
     .row3 { grid-template-columns: repeat(16, 3ch); }
     .row3 .lb { grid-column: 1 / -1; }
-    .files .hash { padding-left: 1ch; font-size: 12px; }
+    .files .hash { padding-left: 8ch; }
   }
 </style>
 </head>
@@ -117,29 +125,72 @@
 <main class="col">
 <header>
   <p><span>openxor</span><span class="badge">0.1.0 · experimental</span><span class="badge inv">MOCK</span></p>
-  <p>openxor is a one-time pad for two people who can meet once. You plug in two USB sticks, it fills them with the same truly random noise, and from then on every message spends a slice of that noise and destroys it. There is no key to solve, so it holds even if someone proves P = NP.</p>
-  <p class="dim">A command-line tool for macOS, Windows and Linux. No accounts, no servers, no network code.</p>
+  <p>openxor is an open-source command-line toolkit and Go library for information-theoretically secure cryptography. It implements one-time pad encryption with one-time message authentication for messages and files, and threshold secret sharing for storage. None of these rely on a computational hardness assumption, so their security is unaffected by quantum computers, new cryptanalysis or a proof that P = NP.</p>
+  <p>The trade-off is key distribution. Before two parties can communicate, the pad has to travel physically on a removable drive: handed over in person, or posted or couriered in a tamper-evident bag. After that, only the scrambled messages and files travel over the network; the pad itself never does. Every byte sent uses up one byte of the pad, so a new drive has to be handed over or posted when it runs out.</p>
+  <p class="dim">openxor is experimental and has not been independently audited. It is not a replacement for TLS, Signal or PGP in everyday use.</p>
 </header>
 
 <ul class="actions">
   <li><a href="#download"><span class="ic">⭢</span><span class="tx">Download for macOS, Windows or Linux</span></a></li>
-  <li><a href="walkthrough.html"><span class="ic">⭢</span><span class="tx">Watch the first-meeting walkthrough</span></a></li>
+  <li><a href="how.html"><span class="ic">⭢</span><span class="tx">See how it works, in pictures</span></a></li>
+  <li><a href="walkthrough.html"><span class="ic">⭢</span><span class="tx">Watch the walkthrough</span></a></li>
   <li><a href="#limits"><span class="ic">⭢</span><span class="tx">Read the limits before you trust it</span></a></li>
   <li><a href="https://github.com/orlyjamie/openxor"><span class="ic">⭢</span><span class="tx">Read the source on GitHub</span></a></li>
 </ul>
 
+<details open id="features">
+  <summary>Features</summary>
+  <div class="body">
+    <ul class="limits">
+      <li><span>—</span><span>One-time pad encryption of text and files. Each pad byte is used once, then erased.</span></li>
+      <li><span>—</span><span>One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.</span></li>
+      <li><span>—</span><span>Pads generated from hardware randomness, verified by <code>openxor selftest</code>.</span></li>
+      <li><span>—</span><span>Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each drive is password-locked (Argon2id, AES-256).</span></li>
+      <li><span>—</span><span>Threshold secret sharing (k-of-n) for files and secrets: <code>openxor split</code> and <code>openxor join</code>.</span></li>
+      <li><span>—</span><span>One static binary for macOS, Windows and Linux. No network code, no accounts, no telemetry.</span></li>
+      <li><span>—</span><span>Reproducible builds with signed build provenance.</span></li>
+      <li><span>—</span><span>Go packages for use in other programs.</span></li>
+    </ul>
+  </div>
+</details>
+
+<details open id="why">
+  <summary>Why it exists</summary>
+  <div class="body">
+    <p>Almost all security online rests on the assumption that certain maths problems are too hard to solve. Nobody has proven that assumption, and most researchers expect it to hold. Whether P equals NP is the best-known open question about it.</p>
+    <p>If it turned out that P = NP, and a fast method came with the proof, the consequences would arrive all at once. HTTPS, VPNs, messaging apps, software update signatures and password vaults would stop being trustworthy, along with any traffic recorded in the years before. Nothing new could be set up securely online either, because the setup itself would run over the broken systems. You couldn't trust anything you received over the internet.</p>
+    <p>That is why openxor has to exist before it is needed. A one-time pad depends on bytes two people already share. Anyone who starts looking for a safe way to share them after public-key encryption has failed will find there isn't one left online.</p>
+    <p>This is preparation, not a prediction. P = NP may never be proven, and a proof may never come with a method fast enough to matter. If that's how it turns out, openxor will have cost a drive and an afternoon, and that is a good outcome too.</p>
+  </div>
+</details>
+
+<details open id="uses">
+  <summary>Use cases</summary>
+  <div class="body">
+    <ul class="limits">
+      <li><span>—</span><span><b>People who see each other now and then.</b> Colleagues, family members, a lawyer and a client: set up once when you meet, then exchange messages and files over any channel for years.</span></li>
+      <li><span>—</span><span><b>Someone far away.</b> Make both drives yourself and post or courier one in a tamper-evident bag. Send the pickup code separately, for example in a phone call. Nobody has to travel.</span></li>
+      <li><span>—</span><span><b>Files that must stay private for decades.</b> Contracts, medical or legal records, source material: anything someone could record today and try to read in ten or twenty years.</span></li>
+      <li><span>—</span><span><b>A channel prepared in advance.</b> If public-key encryption ever fails, people who already hold pads can keep communicating. See <a href="#why"><u>why it exists</u></a>.</span></li>
+      <li><span>—</span><span><b>Secrets you keep yourself.</b> Split recovery phrases, password manager exports or signing keys into shares kept in different places, with <code>openxor split</code>.</span></li>
+    </ul>
+  </div>
+</details>
+
 <details open>
   <summary>The pad</summary>
   <div class="body">
-    <p>A one-time pad is a long run of random bytes that only you and one other person hold. To send, openxor combines each byte of your message with the next unused pad byte (XOR). Your contact does the same with their copy to get the message back. Then both sides overwrite those pad bytes, so they can never be used again.</p>
+    <p>A one-time pad is a big file of random bytes that only you and one other person have. To send, openxor combines each byte of your message with the next unused pad byte (XOR). openxor then erases those pad bytes from your drive. You send the scrambled result any way you like. Your contact's openxor does the same combining with the same bytes from their copy, which turns it back into your message, and erases those bytes from their drive. After that the bytes exist nowhere, so they can never be used again.</p>
     <fieldset class="pad" aria-label="animated pad example">
       <legend>Example</legend>
+      <div class="padin">
       <div class="hdr"><span>pad jamie → sam</span><span>offset <span id="off">0x0000</span></span><span id="left">128 B left</span></div>
       <div class="bytes" id="bytes" aria-hidden="true"></div>
       <div class="row3" id="rMsg"><span class="lb">message</span></div>
       <div class="row3" id="rPad"><span class="lb">pad</span></div>
       <div class="row3" id="rOut"><span class="lb">sent ⊕</span></div>
       <div class="caption" id="cap">&nbsp;</div>
+      </div>
     </fieldset>
     <p class="dim">Every message is rounded up to 16 bytes, so its length gives less away. A real pad is gigabytes, not 128 bytes.</p>
   </div>
@@ -149,10 +200,11 @@
   <summary>How it works</summary>
   <div class="body">
     <div class="steps">
-      <span class="n">01</span><span class="w">MEET</span><span class="d">Sit down together once, Wi-Fi off, both USB sticks in one laptop.</span>
-      <span class="n">02</span><span class="w">MAKE</span><span class="d">openxor fills both sticks with the same random noise: one pad for each direction, locked with a password each.</span>
-      <span class="n">03</span><span class="w">SEND</span><span class="d">Each message spends fresh pad bytes, and those bytes are wiped before the scrambled text even reaches your screen. Paste it into email, Signal, anything.</span>
-      <span class="n">04</span><span class="w">RENEW</span><span class="d">When the pad runs low, meet again. openxor tells you how much is left.</span>
+      <span class="n">01</span><span class="w">MAKE</span><span class="d">Plug two drives into your computer: USB sticks, SSDs, SD cards, anything. openxor saves the same pad, a big file of random bytes, on both.</span>
+      <span class="n">02</span><span class="w">GIVE</span><span class="d">Hand one drive to your contact in person, or post it in a tamper-evident bag. The pickup code goes separately: said out loud or in a phone call, never in the same parcel.</span>
+      <span class="n">03</span><span class="w">SEND</span><span class="d">Type a message and get one line of scrambled text. Post it anywhere, even publicly. The pad bytes it used are already erased.</span>
+      <span class="n">04</span><span class="w">READ</span><span class="d">Your contact pastes the line into openxor and reads it. Their copy of those bytes is erased too.</span>
+      <span class="n">05</span><span class="w">RENEW</span><span class="d">When the pad runs low, make new drives and hand over or post one again. openxor tells you how much is left.</span>
     </div>
     <p></p>
     <fieldset class="term">
@@ -211,11 +263,11 @@ choose 1–4 › <span class="cursor">█</span></pre>
   <summary>Limits</summary>
   <div class="body">
     <ul class="limits">
-      <li><span>—</span><span>You have to meet in person. That is the whole point, and the whole cost.</span></li>
+      <li><span>—</span><span>The pad has to travel physically, in person or by post. That is the whole point, and the whole cost.</span></li>
       <li><span>—</span><span>One byte of pad per byte sent. A gigabyte covers years of text, or one gigabyte-sized file.</span></li>
       <li><span>—</span><span>It hides what you say, not that you're talking or when.</span></li>
-      <li><span>—</span><span>A stolen stick and its password expose future messages, not past ones: spent pad is already gone.</span></li>
-      <li><span>—</span><span>Flash memory can keep stray copies of wiped data. Destroy old sticks physically.</span></li>
+      <li><span>—</span><span>If someone steals your drive, they can read unread and future messages once they have your password, or without it if a fast P = NP method ever exists. Messages you've already read stay safe, because their pad bytes are erased. <a href="how.html#stolen"><u>More on this</u></a>.</span></li>
+      <li><span>—</span><span>Flash memory can keep stray copies of wiped data. Destroy old drives physically.</span></li>
       <li><span>—</span><span>Malware on your computer beats any cipher. Use a machine you trust.</span></li>
     </ul>
   </div>
@@ -254,7 +306,7 @@ $ git checkout <span class="tagname">v0.1.0</span> && make reproduce</pre>
 </details>
 </main>
 
-<footer><span>openxor 0.1.0 · mock</span><span id="modeNote"></span></footer>
+<footer><div class="fin"><nav class="nav" aria-label="site"><a href="index.html" aria-current="page">openxor</a><a href="how.html">how it works</a><a href="walkthrough.html">walkthrough</a><a href="index.html#download">download</a><a href="https://github.com/orlyjamie/openxor">source</a></nav><span id="modeNote"></span></div></footer>
 
 <!-- Written by .github/workflows/release.yml at release time. null = nothing released yet. -->
 <script type="application/json" id="release">null</script>
@@ -267,9 +319,15 @@ $ git checkout <span class="tagname">v0.1.0</span> && make reproduce</pre>
 
   // ---- footer note for the time-based theme ----
   function modeNote() {
-    $('modeNote').textContent = document.documentElement.dataset.mode === 'dark' ? 'night mode until 07:00 your time' : 'day mode until 19:00 your time';
+    $('modeNote').textContent = document.documentElement.dataset.mode === 'dark' ? 'night mode until 07:00' : 'day mode until 19:00';
   }
   modeNote(); setInterval(modeNote, 60000);
+  // highlight "download" in the footer nav when the visitor is at the download section
+  function navCur() {
+    const target = location.hash === '#download' ? 'index.html#download' : 'index.html';
+    document.querySelectorAll('footer .nav a').forEach(a => a.getAttribute('href') === target ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  }
+  navCur(); addEventListener('hashchange', navCur);
 
   // ---- downloads: rendered from the release manifest ----
   let rel = null;
@@ -287,7 +345,6 @@ $ git checkout <span class="tagname">v0.1.0</span> && make reproduce</pre>
     ] };
   }
   const mb = n => (n / 1048576).toFixed(1) + ' MB';
-  const groups = h => { const g = h.match(/.{1,8}/g); return g.slice(0, 4).join(' ') + '\n       ' + g.slice(4).join(' '); };
   if (rel) {
     const line = $('relLine');
     line.textContent = '';
@@ -302,7 +359,7 @@ $ git checkout <span class="tagname">v0.1.0</span> && make reproduce</pre>
       a.innerHTML = `<span class="ic">${sample ? '·' : '↓'}</span><span class="tx"><span></span><span class="dim"></span><span class="sz"></span></span>`;
       const [nm, ar, sz] = a.querySelectorAll('.tx > span');
       nm.textContent = `${f.os} ${f.arch}`; ar.textContent = f.name; sz.textContent = mb(f.size);
-      const h = document.createElement('span'); h.className = 'hash'; h.textContent = 'sha256 ' + groups(f.sha256); h.setAttribute('aria-label', 'sha256 ' + f.sha256);
+      const h = document.createElement('span'); h.className = 'hash'; ['sha256', ...f.sha256.match(/.{8}/g)].forEach(g => { const sp = document.createElement('span'); sp.textContent = g; h.append(sp); }); h.setAttribute('aria-label', 'sha256 ' + f.sha256);
       li.append(a, h); ul.append(li);
     }
     document.querySelectorAll('.tagname').forEach(e => e.textContent = rel.tag);
@@ -378,7 +435,7 @@ $ git checkout <span class="tagname">v0.1.0</span> && make reproduce</pre>
       newPad();
       for (const m of msgs) await sendOne(m);
       clearRows();
-      cap.textContent = 'pad used up. Meet again and make a fresh one.';
+      cap.textContent = 'pad used up. Make new drives and hand over or post one.';
       await wait(2600);
     }
   })();

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520" width="800" height="520">
+  <rect width="800" height="520" fill="#000"/>
+  <g fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Lid -->
+    <rect x="140" y="60" width="520" height="342" rx="18"/>
+    <!-- Display with notch -->
+    <path d="M168 78 H370 V84 Q370 92 378 92 H422 Q430 92 430 84 V78 H632 Q642 78 642 88 V368 Q642 378 632 378 H168 Q158 378 158 368 V88 Q158 78 168 78 Z"/>
+    <circle cx="400" cy="85" r="2.5" fill="#fff" stroke="none"/>
+    <!-- Base -->
+    <path d="M110 402 H690 Q702 402 702 410 V412 Q702 424 680 426 H120 Q98 424 98 412 V410 Q98 402 110 402 Z"/>
+    <!-- Thumb scoop -->
+    <path d="M352 402 Q354 411 366 411 H434 Q446 411 448 402"/>
+  </g>
+</svg>
