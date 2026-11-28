@@ -1,0 +1,4 @@
+# Keep LF line endings everywhere, including Windows checkouts, so gofmt and
+# reproducible builds see identical bytes on every platform.
+* text=auto eol=lf
+*.svg text eol=lf
