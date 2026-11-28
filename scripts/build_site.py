@@ -12,14 +12,24 @@ go-import meta line from the page. The home page gets that line, and every publi
 Go package in the repo (any directory with .go files outside internal/) gets a
 small page of its own at the same path.
 
-Usage: python3 scripts/build_site.py
+With --release FILE, the download section lists that release: FILE is the
+release.json that .github/workflows/release.yml attaches to every release. It is
+checked the same way the workflow checks it, and anything that could end the
+page's <script> block early is escaped. Without --release, the page says
+"No release yet".
+
+Usage: python3 scripts/build_site.py [--release release.json]
 """
+import argparse
 import base64
+import datetime
 import html as htmllib
 import hashlib
+import json
 import pathlib
 import re
 import shutil
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "site"
@@ -38,6 +48,21 @@ SKIP_DIRS = {".git", ".github", "dist", "site", "scripts", "internal", "testdata
 
 SCRIPT_RE = re.compile(r"<script(?P<attrs>[^>]*)>(?P<body>.*?)</script>", re.S)
 
+# The download section's data block in site/index.html, which --release fills in.
+RELEASE_BLOCK = '<script type="application/json" id="release">null</script>'
+
+# What scripts/release.sh writes into release.json, in the order the download section
+# lists the files: (os, processor, end of the file name).
+RELEASE_FILES = [
+    ("macOS", "Apple silicon", "darwin-arm64"),
+    ("macOS", "Intel", "darwin-amd64"),
+    ("Windows", "x64", "windows-amd64.exe"),
+    ("Windows", "arm64", "windows-arm64.exe"),
+    ("Linux", "x64", "linux-amd64"),
+    ("Linux", "arm64", "linux-arm64"),
+]
+SEMVER = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?"
+
 
 def script_hashes(html: str) -> list[str]:
     hashes = []
@@ -48,6 +73,60 @@ def script_hashes(html: str) -> list[str]:
         digest = hashlib.sha256(m.group("body").encode("utf-8")).digest()
         hashes.append("'sha256-" + base64.b64encode(digest).decode() + "'")
     return hashes
+
+
+def load_release(path: pathlib.Path) -> dict:
+    """Read a release.json and refuse anything other than what the release workflow writes.
+
+    These are the checks .github/workflows/release.yml makes before it attaches the file
+    to a release: the same fields, file names, labels and order, with each value in the
+    form scripts/release.sh writes it.
+    """
+    def need(ok: bool, what: str) -> None:
+        if not ok:
+            sys.exit(f"build_site.py: {path} is not a release.json from the release workflow: {what}")
+
+    try:
+        rel = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        sys.exit(f"build_site.py: could not read {path}: {e}")
+    need(isinstance(rel, dict), "it is not a JSON object")
+    need(sorted(rel) == ["built", "commit", "files", "go", "tag", "version"],
+         "it must have exactly the fields version, tag, commit, built, go and files")
+    need(all(isinstance(rel[k], str) for k in ("version", "tag", "commit", "built", "go")),
+         "version, tag, commit, built and go must be text")
+    version = rel["version"]
+    need(re.fullmatch(SEMVER, version) is not None, f"version {version!r} does not look like 1.2.3 or 1.2.3-rc.1")
+    need(rel["tag"] == "v" + version, f"tag must be v{version}")
+    need(re.fullmatch(r"[0-9a-f]{7,40}", rel["commit"]) is not None, "commit is not a git commit ID")
+    need(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", rel["built"]) is not None, "built is not a date such as 2026-12-01")
+    try:
+        datetime.date.fromisoformat(rel["built"])
+    except ValueError:
+        need(False, f"built {rel['built']!r} is not a real date")
+    need(re.fullmatch(r"go[0-9]+\.[0-9]+\.[0-9]+", rel["go"]) is not None, "go is not a Go version such as go1.26.0")
+    files = rel["files"]
+    need(isinstance(files, list) and len(files) == len(RELEASE_FILES), f"files must list exactly {len(RELEASE_FILES)} files")
+    for f, (os_name, arch, suffix) in zip(files, RELEASE_FILES):
+        need(isinstance(f, dict) and sorted(f) == ["arch", "name", "os", "sha256", "size"],
+             "each file must have exactly the fields os, arch, name, size and sha256")
+        name = f"openxor-{version}-{suffix}"
+        need((f["os"], f["arch"], f["name"]) == (os_name, arch, name), f"expected {os_name} {arch} {name} here")
+        need(type(f["size"]) is int and f["size"] > 0, f"{name}: size must be a whole number of bytes")
+        need(isinstance(f["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", f["sha256"]) is not None,
+             f"{name}: sha256 must be 64 lowercase hex digits")
+    return rel
+
+
+def release_json(rel: object) -> str:
+    """JSON for inside <script type="application/json">.
+
+    The browser ends a script block at the first "</script", and "<!--" changes how it
+    reads the rest, so "<", ">" and "&" are written as JSON escapes (and everything
+    outside ASCII too). JSON.parse turns them back into the same text.
+    """
+    text = json.dumps(rel, ensure_ascii=True, separators=(",", ":"))
+    return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
 def slug(text: str) -> str:
@@ -143,6 +222,12 @@ def package_page(path: str) -> str:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Build the website into dist/site/.")
+    parser.add_argument("--release", metavar="FILE", type=pathlib.Path,
+                        help="the release.json of the release the download section should list")
+    args = parser.parse_args()
+    release = load_release(args.release) if args.release else None
+
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
@@ -150,7 +235,6 @@ def main() -> None:
     hashes: list[str] = []
     for page in PAGES:
         html = (SRC / page).read_text(encoding="utf-8")
-        hashes += script_hashes(html)
         if page == "whitepaper.html":
             marker = "<!-- WHITEPAPER: the build replaces this line with docs/whitepaper.md rendered to HTML -->"
             assert marker in html, "whitepaper template is missing its marker"
@@ -158,6 +242,12 @@ def main() -> None:
         if page == "index.html":
             html = html.replace('<meta charset="utf-8">\n', '<meta charset="utf-8">\n' + GO_META, 1)
             assert 'name="go-import"' in html, "could not add the go-import line to index.html"
+            assert html.count(RELEASE_BLOCK) == 1, "index.html must have exactly one empty release block"
+            if release is not None:
+                filled = RELEASE_BLOCK.replace(">null<", ">" + release_json(release) + "<")
+                html = html.replace(RELEASE_BLOCK, filled, 1)
+        # Hash the scripts only now that the page is final, so the policy matches what is served.
+        hashes += script_hashes(html)
         (OUT / page).write_text(html, encoding="utf-8")
 
     shutil.copy(SRC / "favicon.svg", OUT / "favicon.svg")
@@ -190,6 +280,10 @@ def main() -> None:
         "",
     ])
     (OUT / "_headers").write_text(headers, encoding="utf-8")
+    if release is None:
+        print("download section: no release yet")
+    else:
+        print(f"download section: openxor {release['version']} ({release['tag']}, commit {release['commit']})")
     print(f"built {len(PAGES)} pages, {len(set(hashes))} script hashes, "
           f"go-import pages for: {', '.join([MODULE] + [MODULE + '/' + p for p in packages])} -> {OUT.relative_to(ROOT)}")
 

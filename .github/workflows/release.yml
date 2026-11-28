@@ -6,13 +6,16 @@
 # Then it writes SHA256SUMS (the fingerprint of every file) and release.json (the list of files,
 # sizes and fingerprints that the download section of openxor.com shows).
 #
-# - Pushing a tag such as v0.1.0 makes a DRAFT release on GitHub with those files. Nothing is
-#   public until you look over the draft and press "Publish release" yourself.
-# - Pull requests that change this workflow or scripts/release.sh, and runs started by hand
-#   (gh workflow run release.yml), are dry runs: they build, compare and write everything and
-#   keep the files with the run for download, but never make a release.
-# - Signed build records (attestations) are made only once the repository is public, because
-#   GitHub doesn't offer them for this private repository yet.
+# - Pushing a tag such as v0.1.0 makes a DRAFT release on GitHub with those files, but only if
+#   the tagged commit is on main and the tests (test.yml) passed on that exact commit. Nothing
+#   is public until you look over the draft and press "Publish release" yourself.
+# - Pull requests that change this workflow, scripts/release.sh or scripts/build_site.py, and
+#   runs started by hand (gh workflow run release.yml), are dry runs: they build, compare and
+#   write everything and keep the files with the run for download, but never make a release.
+# - Signed build records (attestations) are made for real releases while the repository is
+#   public. GitHub doesn't offer them for private repositories.
+# - The website lists a release once its release.json is built into the site with
+#   scripts/build_site.py --release release.json.
 name: release
 
 on:
@@ -22,6 +25,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/release.sh
+      - scripts/build_site.py
   workflow_dispatch:
     inputs:
       version:
@@ -102,6 +106,74 @@ jobs:
             echo "dry_run=$dry_run"
           } >> "$GITHUB_OUTPUT"
           echo "openxor $version, tag $tag, commit $commit, built $built with $go, dry run: $dry_run"
+
+  # A real release goes ahead only if the tag points at the commit that was built, that commit
+  # is on main, and the tests (test.yml) passed on that exact commit. A dry run makes the same
+  # checks but only reports them. The build machines don't wait for this, but nothing is signed
+  # or released unless it passes.
+  guard:
+    name: check the commit is on main and passed its tests
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+      WAIT_MINUTES: "25"
+    steps:
+      - name: Check the tag, main and the tests
+        run: |
+          refuse() {
+            if [ "$DRY_RUN" = true ]; then echo "a real release would stop here: $*"; return; fi
+            echo "::error::$*"
+            exit 1
+          }
+
+          # 1. The tag points at the commit that was built (a dry run has no tag).
+          if [ "$DRY_RUN" = false ]; then
+            tagged="$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" || refuse "GitHub has no tag $TAG."
+            [ "$tagged" = "$COMMIT" ] || refuse "Tag $TAG points at $tagged now, not at $COMMIT, the commit this run built."
+            echo "ok  tag $TAG points at $COMMIT"
+          fi
+
+          # 2. The commit is on main: main is that commit, or comes after it.
+          main="$(gh api "repos/$GH_REPO/commits/refs/heads/main" --jq .sha)"
+          status="$(gh api "repos/$GH_REPO/compare/$main...$COMMIT" --jq .status)" || status=unknown
+          case "$status" in
+          identical | behind) echo "ok  $COMMIT is on main" ;;
+          *) refuse "Commit $COMMIT is not on main. Merge it into main first, then tag the commit on main." ;;
+          esac
+
+          # 3. The tests passed on this exact commit. Only runs from a push or started by hand
+          # count: a pull request's run tests a temporary merge with main, not the commit itself.
+          # Pushing the tag starts the tests again, so if some are still running, wait for them.
+          runs() {
+            jq -r --arg c "$COMMIT" --arg r "$GH_REPO" '[.workflow_runs[]
+              | select(.head_sha == $c and .head_repository.full_name == $r and (.event == "push" or .event == "workflow_dispatch"))]
+              | '"$1" "$RUNNER_TEMP/test-runs.json"
+          }
+          deadline=$((SECONDS + WAIT_MINUTES * 60))
+          while :; do
+            gh api "repos/$GH_REPO/actions/workflows/test.yml/runs?head_sha=$COMMIT&per_page=100" > "$RUNNER_TEMP/test-runs.json"
+            passed="$(runs 'map(select(.status == "completed" and .conclusion == "success")) | .[0].html_url // ""')"
+            running="$(runs 'map(select(.status != "completed")) | length')"
+            if [ -n "$passed" ]; then
+              echo "ok  the tests passed on $COMMIT: $passed"
+            elif [ "$DRY_RUN" = false ] && [ "$running" -gt 0 ] && [ "$SECONDS" -lt "$deadline" ]; then
+              echo "the tests on $COMMIT are still running; checking again in 30 seconds"
+              sleep 30
+              continue
+            else
+              refuse "The tests (test.yml) have not passed on commit $COMMIT. Wait until they pass on main, then re-run this workflow."
+            fi
+            break
+          done
 
   # Each machine builds every file on its own, from the same commit with the same Go version.
   build:
@@ -187,20 +259,59 @@ jobs:
       - name: Check release.json gives the download page everything it reads
         run: |
           # The page reads version, tag, commit and built, and for each file its os, arch, name,
-          # size and sha256 (shown in groups of 8). The list goes inside the page's HTML, so it
-          # must not contain "<".
-          jq -e --arg v "$VERSION" --arg t "$TAG" --arg c "$SHORT" --arg b "$BUILT" '
-            .version == $v and .tag == $t and .commit == $c and .built == $b
-            and (.files | length) == 6
+          # size and sha256 (shown in groups of 8). scripts/build_site.py --release makes the
+          # same checks before it puts the list into the page. The list goes inside the page's
+          # HTML, so it must not contain "<".
+          jq -e --arg v "$VERSION" --arg t "$TAG" --arg c "$SHORT" --arg b "$BUILT" --arg g "$GO_VERSION" '
+            [["macOS", "Apple silicon", "darwin-arm64"], ["macOS", "Intel", "darwin-amd64"],
+             ["Windows", "x64", "windows-amd64.exe"], ["Windows", "arm64", "windows-arm64.exe"],
+             ["Linux", "x64", "linux-amd64"], ["Linux", "arm64", "linux-arm64"]] as $want
+            | keys == ["built", "commit", "files", "go", "tag", "version"]
+            and .version == $v and .tag == $t and .commit == $c and .built == $b and .go == $g
+            and [.files[] | [.os, .arch, .name]] == [$want[] | [.[0], .[1], "openxor-\($v)-\(.[2])"]]
             and all(.files[];
-              (.os | type) == "string" and (.arch | type) == "string"
-              and (.name | startswith("openxor-" + $v + "-"))
-              and (.size | type) == "number" and .size > 0
-              and (.sha256 | test("^[0-9a-f]{64}$")))
+              keys == ["arch", "name", "os", "sha256", "size"]
+              and (.size | type == "number" and . > 0 and . == floor)
+              and (.sha256 | type == "string" and test("^[0-9a-f]{64}$")))
           ' out/files/release.json > /dev/null
           if grep -q '<' out/files/release.json; then echo "::error::release.json must not contain <"; exit 1; fi
           diff <(jq -r '.files[] | "\(.sha256)  \(.name)"' out/files/release.json | sort -k2,2) <(sort -k2,2 out/files/SHA256SUMS)
           echo "ok  release.json lists the same files and fingerprints as SHA256SUMS, with every field the download page reads"
+
+      - name: Check the website lists this release correctly
+        run: |
+          # The site build must refuse a release.json the workflow wouldn't write, and escape
+          # anything that could end the page's <script> block early.
+          jq '.files[0].name = "</script><script>alert(1)</script>"' out/files/release.json > "$RUNNER_TEMP/bad.json"
+          if python3 -I scripts/build_site.py --release "$RUNNER_TEMP/bad.json"; then
+            echo "::error::scripts/build_site.py accepted a release.json the workflow would refuse"
+            exit 1
+          fi
+          # Without --release the page still says "No release yet".
+          python3 -I scripts/build_site.py
+          grep -qF '<script type="application/json" id="release">null</script>' dist/site/index.html
+          # With it, the page lists exactly release.json, and the script hashes in _headers
+          # match the scripts in the final pages.
+          python3 -I scripts/build_site.py --release out/files/release.json
+          python3 -I - <<'EOF'
+          import json, pathlib, re, sys
+          sys.path.insert(0, "scripts")
+          import build_site
+          site = pathlib.Path("dist/site")
+          page = (site / "index.html").read_text(encoding="utf-8")
+          m = re.search(r'<script type="application/json" id="release">(.*?)</script>', page, re.S)
+          assert m and "<" not in m.group(1), "the release block is missing or not escaped"
+          want = json.loads(pathlib.Path("out/files/release.json").read_text(encoding="utf-8"))
+          assert json.loads(m.group(1)) == want, "the page lists something other than release.json"
+          policy = (site / "_headers").read_text(encoding="utf-8")
+          for name in build_site.PAGES:
+              for h in build_site.script_hashes((site / name).read_text(encoding="utf-8")):
+                  assert h in policy, f"{name}: a script on the final page is not allowed by _headers"
+          hostile = {"x": "</script><script>alert(1)</script><!-- & \u2028"}
+          text = build_site.release_json(hostile)
+          assert not set("<>&\u2028") & set(text) and json.loads(text) == hostile, "release_json does not escape"
+          print("ok  the site build lists this release, escapes it, and allows exactly its final scripts")
+          EOF
 
       - name: Write the release notes
         run: |
@@ -268,7 +379,7 @@ jobs:
   # `gh attestation verify`. Only for real releases, and only once the repository is public.
   attest:
     name: sign build records
-    needs: [prepare, compare]
+    needs: [prepare, guard, compare]
     if: ${{ needs.prepare.outputs.dry_run == 'false' && github.event.repository.private == false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -290,9 +401,10 @@ jobs:
   # it uploads the compared files to a new draft release and checks GitHub received them intact.
   release:
     name: make the draft release
-    needs: [prepare, compare, attest]
-    # After the signing job, or without it while the repository is private.
-    if: ${{ !cancelled() && needs.prepare.outputs.dry_run == 'false' && needs.compare.result == 'success' && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
+    needs: [prepare, guard, compare, attest]
+    # Only after the checks on the tag, main and the tests passed, and after the signing job
+    # (or without it while the repository is private).
+    if: ${{ !cancelled() && needs.prepare.outputs.dry_run == 'false' && needs.guard.result == 'success' && needs.compare.result == 'success' && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -303,7 +415,17 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
     steps:
+      - name: Check the tag still points at the commit that was built and checked
+        run: |
+          tagged="$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)"
+          if [ "$tagged" != "$COMMIT" ]; then
+            echo "::error::Tag $TAG points at $tagged now, not at $COMMIT, the commit this run built and checked. Nothing was released."
+            exit 1
+          fi
+          echo "ok  tag $TAG still points at $COMMIT"
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: openxor-${{ needs.prepare.outputs.version }}

@@ -117,7 +117,11 @@ cmd_build() {
 
 	# Pin everything that changes the output, whatever this computer's own Go settings are.
 	# If this computer has a different Go version, Go downloads the exact one first.
-	export GOTOOLCHAIN="$toolchain" CGO_ENABLED=0 GOFLAGS=-mod=readonly GOAMD64=v1 GOARM64=v8.0
+	# GOENV=off ignores settings saved with "go env -w", and GOWORK=off ignores any go.work
+	# file in a folder above this one, which would otherwise change the code that is built.
+	# Go's experimental features (GOEXPERIMENT) and FIPS mode (GOFIPS140) stay at their defaults.
+	unset GOEXPERIMENT GOFIPS140
+	export GOTOOLCHAIN="$toolchain" GOENV=off GOWORK=off CGO_ENABLED=0 GOFLAGS=-mod=readonly GOAMD64=v1 GOARM64=v8.0
 	have="$(go env GOVERSION)"
 	[ "$have" = "$toolchain" ] || die "expected Go $toolchain, but Go reports $have"
 	echo "building openxor $version with $toolchain, the Go version named in go.mod"
