@@ -119,6 +119,23 @@ jobs:
           go test ./message -run '^$' -fuzz '^FuzzOpen$' -fuzztime 30s
           go test ./message -run '^$' -fuzz '^FuzzParse$' -fuzztime 30s
 
+  # Checks every published test vector (white paper appendix A) with a second implementation,
+  # written in Python from the white paper alone, so a mistake shared by the Go code and its own
+  # tests can't hide. Uses the Python that comes with the machine, and only its standard library.
+  vectors:
+    name: vectors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the test vectors with Python
+        run: |
+          python3 --version
+          python3 -I scripts/check_vectors.py
+
   # `go install openxor.com/...` depends on openxor.com telling Go where the code lives.
   # This checks the live website for every public package, then does a real install of this
   # exact commit through openxor.com. While the repo is private, Go fetches it directly from

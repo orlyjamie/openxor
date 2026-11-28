@@ -21,6 +21,7 @@
 - [13. Build and release integrity](#13-build-and-release-integrity)
 - [14. Limits](#14-limits)
 - [Open questions](#open-questions)
+- [Appendix A. Test vectors](#appendix-a-test-vectors)
 - [References](#references)
 - [Change log](#change-log)
 
@@ -356,6 +357,145 @@ Signatures and the checksum database are computational. Rebuilding from source a
 4. **Offset privacy.** The offset reveals roughly how much has been sent. Starting each pad at a random offset hides the absolute count; hiding the differences between messages needs more. Is that worth the complexity?
 5. **Argon2id parameters.** *Decided in Draft 0.1.1:* fixed settings for every vault, a `selftest` warning on slow computers, and an optional `--harder` setting (section 6.4).
 6. **Test vectors.** Publish known-answer tests for the MAC, the message format and the share format with Draft 0.2. The message vectors will use the text `Hasta la vista, baby`.
+
+## Appendix A. Test vectors
+
+These known-answer tests let anyone check an implementation of the one-time MAC (section 4.2) and the message format (section 7) against openxor's. Every byte of every vector is in `internal/vectors/testdata/vectors.json` in the [repository](https://github.com/orlyjamie/openxor/blob/main/internal/vectors/testdata/vectors.json). openxor's Go tests check them on every change, and so does `scripts/check_vectors.py`, a second implementation in Python written from this paper alone; `openxor selftest` checks them on the user's own computer. Byte strings are hexadecimal, and numbers stored in several bytes are little-endian, as everywhere in openxor.
+
+### A.1 The test pad
+
+Real pads are random, so they can't be written down. For the vectors, the pad is SHA-256 in counter mode, which anyone can recompute:
+
+```
+block(i)  = SHA-256("openxor test pad" || i as 8 bytes, little-endian)
+test pad  = block(0) || block(1) || block(2) || …
+```
+
+`"openxor test pad"` is the 16 ASCII bytes of that text, with nothing after them. Byte `o` of the test pad is byte `o mod 32` of `block(⌊o / 32⌋)`. Its first 64 bytes are:
+
+```
+d53d03b9c516526b33f0da8419dcd113fa513609e61ee5fc5306d7d4309db3d9
+003a105c97615b93667c7c16a323a915de05a5707aff7aead5890ad7eab4c9d9
+```
+
+The test pad is not random. It is only for testing, and must never be used for real messages.
+
+### A.2 One-time MAC
+
+The first 16 bytes of each key give `r` and the last 16 give `s` (section 4.2). Keys 1 to 5 are test pad bytes; keys 6 and 7 are edge cases for the field arithmetic. An empty message has no blocks, so its tag is `s`.
+
+```
+1  empty message
+   key      d53d03b9c516526b33f0da8419dcd113fa513609e61ee5fc5306d7d4309db3d9   (test pad bytes 0 to 31)
+   message  (empty)
+   tag      fa513609e61ee5fc5306d7d4309db359
+
+2  one zero byte
+   key      003a105c97615b93667c7c16a323a915de05a5707aff7aead5890ad7eab4c9d9   (test pad bytes 32 to 63)
+   message  00
+   tag      0a06df80d696dc4569f086530158ed02
+
+3  15 bytes: one full block
+   key      021cea8fad0a7e4801f305d928799d3160dc3a66871791744a504df345a1126e   (test pad bytes 64 to 95)
+   message  000102030405060708090a0b0c0d0e
+   tag      0a30c15fbecbc54b285a2e9ed9ba7374
+
+4  16 bytes: a full block and a block of one byte
+   key      d1fa7ebe321d141650be6f2078b0b6ac938b35ae2026756fe16e2b16d103f128   (test pad bytes 96 to 127)
+   message  000102030405060708090a0b0c0d0e0f
+   tag      03ea260c87ff796fdbe4c13ff0f7b413
+
+5  35 bytes of text: three blocks
+   key      c5e05463568f43ee19a6feb815e82f5f730f614be7ce6e29ddfde6c92e9ef774   (test pad bytes 128 to 159)
+   message  4861737461206c612076697374612c20626162792e2049276c6c206265206261636b2e
+            ("Hasta la vista, baby. I'll be back.")
+   tag      9a8ad33388ef35564d38fcc2ae383214
+
+6  key of all ff bytes: after the top bits are cleared, r and s are both p, so both become 0 and every tag is 0
+   key      ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+   message  ffffffffffffffffffffffffffffffff
+   tag      00000000000000000000000000000000
+
+7  r = s = p − 1, with three full blocks of ff bytes
+   key      fefffffffffffffffffffffffffffffffeffffffffffffffffffffffffffffff
+   message  ff repeated 45 times
+   tag      ffffffffffffffffffffffffffffff7d
+```
+
+### A.3 Messages
+
+Each message uses the test pad's bytes from its offset: first the 32-byte MAC key, then `B` encryption bytes (section 7.1). In the padded plaintext the type byte is `01` for text and `02` for a file, and the content length is 4 bytes, little-endian. The tag covers the version, flags, offset and ciphertext.
+
+**Text at offset 0.** The content is `Hasta la vista, baby`, 20 bytes.
+
+```
+content           4861737461206c612076697374612c2062616279
+padded plaintext  01 14000000 4861737461206c612076697374612c2062616279 00000000000000
+                  (type 01 for text, length 20, the content, zero bytes up to B = 32)
+pad               test pad bytes 0 to 63
+  MAC key         d53d03b9c516526b33f0da8419dcd113fa513609e61ee5fc5306d7d4309db3d9
+  encryption      003a105c97615b93667c7c16a323a915de05a5707aff7aead5890ad7eab4c9d9
+message           56 bytes:
+  version, flags  01 00
+  offset          000000000000
+  ciphertext      012e105c97293ae0121d5c7ac203df7cad71c45c5a9d1b88ac890ad7eab4c9d9
+  tag             16737c23e6a4afddcf2bd1eae9038e2d
+one line          oxr:AQAAAAAAAAABLhBclyk64BIdXHrCA998rXHEXFqdG4isiQrX6rTJ2RZzfCPmpK_dzyvR6ukDji0
+```
+
+As a block:
+
+```
+-----BEGIN OPENXOR MESSAGE-----
+AQAAAAAAAAABLhBclyk64BIdXHrCA998rXHEXFqdG4isiQrX6rTJ2RZzfCPmpK/d
+zyvR6ukDji0=
+-----END OPENXOR MESSAGE-----
+```
+
+**The same text at offset `0x0123456789b0`** (1,250,999,896,496). This offset starts halfway through a test pad block, and uses all six bytes of the offset field.
+
+```
+content           4861737461206c612076697374612c2062616279
+padded plaintext  01 14000000 4861737461206c612076697374612c2062616279 00000000000000
+                  (the same as above)
+pad               test pad bytes 0x0123456789b0 to 0x0123456789ef
+  MAC key         c8f7aa7c3c19d2f6a0ba8ea360736fa70a323ed120939dafdba6d7bcd9a34672
+  encryption      65b3a450db5af387750d30c2da3ef2ef5626b1b165bed362af352b78e841686d
+message           56 bytes:
+  version, flags  01 00
+  offset          b08967452301
+  ciphertext      64a7a450db1292f4016c10aebb1e84862552d09d45dcb200d6352b78e841686d
+  tag             a073e0abdd149a29b8e5f7c597bb2774
+one line          oxr:AQCwiWdFIwFkp6RQ2xKS9AFsEK67HoSGJVLQnUXcsgDWNSt46EFobaBz4KvdFJopuOX3xZe7J3Q
+```
+
+**A file at offset 64.** The file is called `notes.txt`, and holds `I'll be back.` and a line feed, 14 bytes.
+
+```
+content           49276c6c206265206261636b2e0a
+padded plaintext  02 0e000000 09 6e6f7465732e747874 49276c6c206265206261636b2e0a 000000
+                  (type 02 for a file, length 14, name length 9, "notes.txt", the content,
+                  zero bytes up to B = 32; the flags byte is 01)
+pad               test pad bytes 64 to 127
+  MAC key         021cea8fad0a7e4801f305d928799d3160dc3a66871791744a504df345a1126e
+  encryption      d1fa7ebe321d141650be6f2078b0b6ac938b35ae2026756fe16e2b16d103f128
+message           56 bytes:
+  version, flags  01 01
+  offset          400000000000
+  ciphertext      d3f47ebe32147a7924db1c0e0cc8c2e5b4e7598e4243550d800d4038db03f128
+  tag             6b5a77ba2ce9b829a7f6b91acf71587d
+one line          oxr:AQFAAAAAAADT9H6-MhR6eSTbHA4MyMLltOdZjkJDVQ2ADUA42wPxKGtad7os6bgpp_a5Gs9xWH0
+```
+
+**1,100 bytes of text at offset 128.** The content is `Hasta la vista, baby. ` (with a space at the end) repeated 50 times. Before padding, the plaintext is 1,105 bytes. That is more than 256, so Padmé rounds it (section 7.2): `E = ⌊log2 1105⌋ = 10` and `S = ⌊log2 E⌋ + 1 = 4`, so the last `E − S = 6` bits are rounded up, giving 1,152, already a multiple of 16. So `B = 1152`, and the message uses 1,184 pad bytes. Rounding to a multiple of 16 alone would have given 1,120. The message is 1,176 bytes long, too long to list here; all its bytes are in the JSON file, and these are the SHA-256 hashes:
+
+```
+content           SHA-256 1786b96fe1d5aebe9457fbc1f8b2412f68a124df655111d203819a5e6c1326b6
+padded plaintext  SHA-256 1917316259c2003baacc21827e48a432deab149f092f5652c0d145507a1c8c59
+message           SHA-256 21852739bc8fc60e5af2eea6a0e9ba5a78a445358b78a3798b48670780d0931c
+  starts          01008000000000002fcbf0b2af5d857c
+  tag             1ac061189cb8603814220f816d376819
+```
 
 ## References
 
