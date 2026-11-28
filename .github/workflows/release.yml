@@ -1,0 +1,339 @@
+# Builds openxor's release files on GitHub's machines, in a way anyone can repeat.
+#
+# The same commit is built on three different operating systems (Linux, macOS and Windows).
+# Each machine builds all six files: macOS, Windows and Linux, for Intel/AMD and for ARM
+# processors. The run stops unless all three machines produced byte-for-byte identical files.
+# Then it writes SHA256SUMS (the fingerprint of every file) and release.json (the list of files,
+# sizes and fingerprints that the download section of openxor.com shows).
+#
+# - Pushing a tag such as v0.1.0 makes a DRAFT release on GitHub with those files. Nothing is
+#   public until you look over the draft and press "Publish release" yourself.
+# - Pull requests that change this workflow or scripts/release.sh, and runs started by hand
+#   (gh workflow run release.yml), are dry runs: they build, compare and write everything and
+#   keep the files with the run for download, but never make a release.
+# - Signed build records (attestations) are made only once the repository is public, because
+#   GitHub doesn't offer them for this private repository yet.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release.sh
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to put in the dry-run files, such as 0.1.0. Leave empty for 0.0.0-dryrun-<commit>."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Replace an older dry run on the same pull request, but never stop a release half-way.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.what.outputs.version }}
+      tag: ${{ steps.what.outputs.tag }}
+      commit: ${{ steps.what.outputs.commit }}
+      short: ${{ steps.what.outputs.short }}
+      built: ${{ steps.what.outputs.built }}
+      go: ${{ steps.what.outputs.go }}
+      dry_run: ${{ steps.what.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # On a pull request, build the branch's own latest commit, not GitHub's temporary merge commit.
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+
+      - name: Check the release script for mistakes
+        run: shellcheck --severity=warning scripts/release.sh
+
+      - name: Decide the version, commit and date
+        id: what
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          commit="$(git rev-parse HEAD)"
+          short="${commit:0:7}"
+          if [ "$EVENT" = push ]; then
+            if [ "$REF_TYPE" != tag ]; then echo "::error::Releases are made only from tags."; exit 1; fi
+            tag="$REF_NAME"
+            version="${tag#v}"
+            dry_run=false
+          else
+            version="${INPUT_VERSION#v}"
+            version="${version:-0.0.0-dryrun-$short}"
+            tag="v$version"
+            dry_run=true
+          fi
+          if [[ "$tag" != v* || ! "$version" =~ $semver ]]; then
+            echo "::error::Release tags look like v1.2.3, or v1.2.3-rc.1 for a test release, not $tag"
+            exit 1
+          fi
+          go="$(bash scripts/release.sh go-version)"
+          built="$(date -u +%Y-%m-%d)"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "commit=$commit"
+            echo "short=$short"
+            echo "built=$built"
+            echo "go=$go"
+            echo "dry_run=$dry_run"
+          } >> "$GITHUB_OUTPUT"
+          echo "openxor $version, tag $tag, commit $commit, built $built with $go, dry run: $dry_run"
+
+  # Each machine builds every file on its own, from the same commit with the same Go version.
+  build:
+    name: build on ${{ matrix.os }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.prepare.outputs.commit }}
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build all six files
+        run: |
+          uname -a || true
+          bash scripts/release.sh build "$VERSION" build
+
+      - name: Run the file made for this machine
+        run: |
+          goos="$(go env GOOS)"
+          goarch="$(go env GOARCH)"
+          got="$(./build/openxor-"$VERSION"-"$goos"-"$goarch""$(go env GOEXE)" version)"
+          want="openxor $VERSION ($goos/$goarch)"
+          echo "$got"
+          if [ "$got" != "$want" ]; then echo "::error::expected \"$want\""; exit 1; fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.os }}
+          path: build/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Fails unless the three machines made identical files, then writes SHA256SUMS,
+  # release.json and the release notes. Every later step uses exactly these files.
+  compare:
+    name: compare and write the file list
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      LC_ALL: C
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
+      SHORT: ${{ needs.prepare.outputs.short }}
+      BUILT: ${{ needs.prepare.outputs.built }}
+      GO_VERSION: ${{ needs.prepare.outputs.go }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+      PUBLIC: ${{ github.event.repository.private == false }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.prepare.outputs.commit }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: builds
+
+      - name: Compare the three builds byte for byte
+        run: bash scripts/release.sh compare builds/build-ubuntu-24.04 builds/build-macos-15 builds/build-windows-2025
+
+      - name: Write SHA256SUMS and release.json
+        run: |
+          mkdir -p out/files
+          cp builds/build-ubuntu-24.04/* out/files/
+          bash scripts/release.sh manifest out/files "$VERSION" "$TAG" "$SHORT" "$BUILT"
+
+      - name: Check release.json gives the download page everything it reads
+        run: |
+          # The page reads version, tag, commit and built, and for each file its os, arch, name,
+          # size and sha256 (shown in groups of 8). The list goes inside the page's HTML, so it
+          # must not contain "<".
+          jq -e --arg v "$VERSION" --arg t "$TAG" --arg c "$SHORT" --arg b "$BUILT" '
+            .version == $v and .tag == $t and .commit == $c and .built == $b
+            and (.files | length) == 6
+            and all(.files[];
+              (.os | type) == "string" and (.arch | type) == "string"
+              and (.name | startswith("openxor-" + $v + "-"))
+              and (.size | type) == "number" and .size > 0
+              and (.sha256 | test("^[0-9a-f]{64}$")))
+          ' out/files/release.json > /dev/null
+          if grep -q '<' out/files/release.json; then echo "::error::release.json must not contain <"; exit 1; fi
+          diff <(jq -r '.files[] | "\(.sha256)  \(.name)"' out/files/release.json | sort -k2,2) <(sort -k2,2 out/files/SHA256SUMS)
+          echo "ok  release.json lists the same files and fingerprints as SHA256SUMS, with every field the download page reads"
+
+      - name: Write the release notes
+        run: |
+          {
+            echo "openxor $VERSION, built by GitHub Actions from commit $COMMIT with Go ${GO_VERSION#go}."
+            echo
+            echo "openxor is experimental and has not been independently audited."
+            echo
+            echo "Each file was built separately on a Linux, a macOS and a Windows machine, and this release was made only because all three produced byte-for-byte identical files. To rebuild it yourself and compare, see \`scripts/release.sh\` in the source code."
+            echo
+            echo "SHA-256 fingerprints, also in SHA256SUMS:"
+            echo
+            echo '```'
+            cat out/files/SHA256SUMS
+            echo '```'
+            echo
+            echo "To check a download, work out its fingerprint and compare it with the list above:"
+            echo
+            echo '```'
+            echo "macOS:    shasum -a 256 openxor-$VERSION-darwin-arm64"
+            echo "Linux:    sha256sum openxor-$VERSION-linux-amd64"
+            echo "Windows:  certutil -hashfile openxor-$VERSION-windows-amd64.exe SHA256"
+            echo '```'
+            if [ "$PUBLIC" = true ]; then
+              echo
+              echo "To check that GitHub Actions built a file from this repository's source code, with the GitHub command-line tool:"
+              echo
+              echo '```'
+              echo "gh attestation verify openxor-$VERSION-darwin-arm64 --repo $GITHUB_REPOSITORY"
+              echo '```'
+            fi
+            echo
+            echo "release.json lists the same files and fingerprints for the download section of openxor.com."
+          } > out/release-notes.md
+          cat out/release-notes.md
+
+      - name: Summary
+        run: |
+          {
+            if [ "$DRY_RUN" = true ]; then
+              echo "## Dry run: openxor $VERSION (no release made)"
+            else
+              echo "## openxor $VERSION"
+            fi
+            echo
+            echo "Built from commit \`$COMMIT\` with $GO_VERSION on ubuntu-24.04, macos-15 and windows-2025. All three builds are byte-for-byte identical."
+            echo
+            echo "| file | size in bytes | SHA-256 |"
+            echo "|---|---|---|"
+            jq -r '.files[] | "| \(.name) | \(.size) | `\(.sha256)` |"' out/files/release.json
+            echo
+            echo "### Release notes"
+            echo
+            cat out/release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openxor-${{ needs.prepare.outputs.version }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+
+  # Signed build records tying each file to this workflow and commit, checkable with
+  # `gh attestation verify`. Only for real releases, and only once the repository is public.
+  attest:
+    name: sign build records
+    needs: [prepare, compare]
+    if: ${{ needs.prepare.outputs.dry_run == 'false' && github.event.repository.private == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openxor-${{ needs.prepare.outputs.version }}
+          path: out
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/files/openxor-*
+
+  # The only job that can write to the repository. It runs no code from the repository:
+  # it uploads the compared files to a new draft release and checks GitHub received them intact.
+  release:
+    name: make the draft release
+    needs: [prepare, compare, attest]
+    # After the signing job, or without it while the repository is private.
+    if: ${{ !cancelled() && needs.prepare.outputs.dry_run == 'false' && needs.compare.result == 'success' && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      LC_ALL: C
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openxor-${{ needs.prepare.outputs.version }}
+          path: out
+
+      - name: Make the draft release
+        run: |
+          existing="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+          if grep -qxF "$TAG" <<< "$existing"; then
+            echo "::error::GitHub already has a release or draft for $TAG. Delete it first if this run should make a new one."
+            exit 1
+          fi
+          flags=(--draft --verify-tag --title "openxor $VERSION" --notes-file out/release-notes.md)
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+          url="$(gh release create "$TAG" "${flags[@]}" out/files/*)"
+          echo "Draft release: $url"
+          {
+            echo "## Draft release made: openxor $VERSION"
+            echo
+            echo "Look it over at $url, then press **Publish release**. Until then nobody else can see it."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check GitHub's own fingerprints match
+        run: |
+          # GitHub works out a SHA-256 of every uploaded file, and the download page's
+          # "check these against GitHub" button compares against those, so check them now.
+          gh api "repos/$GH_REPO/releases?per_page=100" > releases.json
+          jq -r --arg tag "$TAG" '.[] | select(.draft and .tag_name == $tag) | .assets[]
+            | "\((.digest // "") | sub("^sha256:"; ""))  \(.name)"' releases.json | sort -k2,2 > github.txt
+          (cd out/files && sha256sum -- *) | sort -k2,2 > ours.txt
+          cat github.txt
+          diff ours.txt github.txt
+          echo "ok  GitHub's fingerprints match every uploaded file"
