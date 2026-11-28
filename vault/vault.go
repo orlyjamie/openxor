@@ -313,7 +313,7 @@ func Open(path string, password []byte) (*Vault, error) {
 	errResult := ErrFormat
 	for i, off := range []int{slotA, slotB} {
 		slot := hdr[off : off+slotSize]
-		if i == 1 && bytes.Equal(slot, hdr[slotA : slotA+slotSize]) {
+		if i == 1 && bytes.Equal(slot, hdr[slotA:slotA+slotSize]) {
 			break // same slot, already tried
 		}
 		key, pickup, err := v.unwrapKey(slot, password)
