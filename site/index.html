@@ -459,7 +459,7 @@ $ diff SHA256SUMS rebuilt/SHA256SUMS && echo "identical to the release"</pre>
       newPad();
       for (const m of msgs) await sendOne(m);
       clearRows();
-      cap.textContent = 'pad used up. Make new drives and hand over or post one.';
+      cap.textContent = 'pad used up. Generate a new pair of vaults and hand over or post one.';
       await wait(2600);
     }
   })();
