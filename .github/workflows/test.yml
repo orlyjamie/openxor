@@ -117,8 +117,13 @@ jobs:
             echo "ok  $target"
           done
 
-  # Feeds random input to the parsers and the MAC for 30 seconds each, checking they never
-  # panic and that the MAC always matches the slow reference implementation.
+  # Feeds random input to the parsers and the MAC, checking they never panic and that the MAC
+  # always matches the slow reference implementation. Each target runs a fixed number of
+  # inputs, about 30 seconds' worth on these machines, rather than for a set time: when Go's
+  # fuzzer stops at a time limit (-fuzztime 30s), it sometimes wakes at the deadline before its
+  # own stop signal is set, and then reports the deadline itself as a failure, "context
+  # deadline exceeded", though no input failed. Stopping after a count sets no deadline, so
+  # any failure here is a real one, and Go saves the input that caused it.
   fuzz:
     name: fuzz
     runs-on: ubuntu-24.04
@@ -135,11 +140,11 @@ jobs:
 
       - name: Fuzz
         run: |
-          go test ./mac -run '^$' -fuzz '^FuzzSum$' -fuzztime 30s
-          go test ./message -run '^$' -fuzz '^FuzzOpen$' -fuzztime 30s
-          go test ./message -run '^$' -fuzz '^FuzzParse$' -fuzztime 30s
-          go test ./shard -run '^$' -fuzz '^FuzzParse$' -fuzztime 30s
-          go test ./shard -run '^$' -fuzz '^FuzzDecode$' -fuzztime 30s
+          go test ./mac -run '^$' -fuzz '^FuzzSum$' -fuzztime 600000x
+          go test ./message -run '^$' -fuzz '^FuzzOpen$' -fuzztime 3000000x
+          go test ./message -run '^$' -fuzz '^FuzzParse$' -fuzztime 2000000x
+          go test ./shard -run '^$' -fuzz '^FuzzParse$' -fuzztime 3000000x
+          go test ./shard -run '^$' -fuzz '^FuzzDecode$' -fuzztime 3000000x
 
   # Checks every published test vector (white paper appendix A) with a second implementation,
   # written in Python from the white paper alone, so a mistake shared by the Go code and its own

@@ -6,10 +6,13 @@ package hwrand
 
 import (
 	"crypto/rand"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -59,5 +62,40 @@ func TestDevicePipe(t *testing.T) {
 	defer st.Close()
 	if _, err := io.ReadFull(st, make([]byte, 16<<10)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestDeviceNoWriter opens a fake USB generator that never answers: a named
+// pipe that nothing writes to, which, like a Mac's /dev/tty port waiting for
+// a signal from the device, doesn't even finish opening. openxor must give up
+// within its time limit and say why, instead of waiting for good.
+func TestDeviceNoWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rng")
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		t.Skipf("can't make a named pipe here: %v", err)
+	}
+	saved := openTimeout
+	openTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { openTimeout = saved })
+
+	s := Device(path)
+	checked := make(chan struct{})
+	go func() {
+		s.Check()
+		close(checked)
+	}()
+	select {
+	case <-checked:
+	case <-time.After(30 * time.Second):
+		t.Fatal("openxor was still waiting for a named pipe that nothing writes to after 30 seconds")
+	}
+	if s.OK() || !errors.Is(s.Err, errNoOpen) || !strings.Contains(s.Err.Error(), "named pipe") {
+		t.Fatalf("got %v, want openxor to say the generator didn't open in time", s.Err)
+	}
+	t.Logf("openxor says: can't be used, because %v", s.Err)
+
+	// Let the open that was given up on finish, so that it closes the pipe.
+	if w, err := os.OpenFile(path, os.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
+		t.Cleanup(func() { w.Close() })
 	}
 }

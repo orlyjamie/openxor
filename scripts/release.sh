@@ -16,7 +16,9 @@
 #
 #   scripts/release.sh manifest FOLDER VERSION TAG COMMIT DATE
 #       Writes FOLDER/release.json: the list of files, sizes and fingerprints that the
-#       download section of openxor.com shows.
+#       download section of openxor.com shows. DATE is the commit's own date, as
+#       git show -s --format=%cs COMMIT prints it, which is what the release workflow uses,
+#       so release.json comes out the same whenever it is written.
 #
 #   scripts/release.sh go-version
 #       Prints the Go version releases are built with: the one named in go.mod.
