@@ -14,9 +14,10 @@ small page of its own at the same path.
 
 With --release FILE, the download section lists that release: FILE is the
 release.json that .github/workflows/release.yml attaches to every release. It is
-checked the same way the workflow checks it, and anything that could end the
-page's <script> block early is escaped. Without --release, the page says
-"No release yet".
+checked the same way the workflow checks it, including, where this copy of the
+repository has the release's commit, that its date is that commit's date, and
+anything that could end the page's <script> block early is escaped. Without
+--release, the page says "No release yet".
 
 Usage: python3 scripts/build_site.py [--release release.json]
 """
@@ -29,7 +30,9 @@ import json
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
+from typing import Optional
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "site"
@@ -75,6 +78,24 @@ def script_hashes(html: str) -> list[str]:
     return hashes
 
 
+def commit_date(commit: str) -> Optional[str]:
+    """The date of commit, as `git show -s --format=%cs` prints it, or None if git or this
+    copy of the repository doesn't have the commit.
+
+    The release workflow dates release.json this way, with the date of the commit it built
+    rather than the day it ran, so that running it again writes the same release.json.
+    """
+    try:
+        r = subprocess.run(["git", "-C", str(ROOT), "show", "-s", "--format=%cs", commit + "^{commit}", "--"],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    date = r.stdout.strip()
+    if r.returncode != 0 or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date) is None:
+        return None
+    return date
+
+
 def load_release(path: pathlib.Path) -> dict:
     """Read a release.json and refuse anything other than what the release workflow writes.
 
@@ -104,6 +125,12 @@ def load_release(path: pathlib.Path) -> dict:
         datetime.date.fromisoformat(rel["built"])
     except ValueError:
         need(False, f"built {rel['built']!r} is not a real date")
+    date = commit_date(rel["commit"])
+    if date is None:
+        print(f"build_site.py: commit {rel['commit']} isn't in this copy of the repository, so built "
+              "wasn't checked against its date", file=sys.stderr)
+    else:
+        need(rel["built"] == date, f"built is {rel['built']}, but commit {rel['commit']} is dated {date}")
     need(re.fullmatch(r"go[0-9]+\.[0-9]+\.[0-9]+", rel["go"]) is not None, "go is not a Go version such as go1.26.0")
     files = rel["files"]
     need(isinstance(files, list) and len(files) == len(RELEASE_FILES), f"files must list exactly {len(RELEASE_FILES)} files")

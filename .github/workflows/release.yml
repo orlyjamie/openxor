@@ -4,7 +4,9 @@
 # Each machine builds all six files: macOS, Windows and Linux, for Intel/AMD and for ARM
 # processors. The run stops unless all three machines produced byte-for-byte identical files.
 # Then it writes SHA256SUMS (the fingerprint of every file) and release.json (the list of files,
-# sizes and fingerprints that the download section of openxor.com shows).
+# sizes and fingerprints that the download section of openxor.com shows). release.json is dated
+# with the tagged commit's date, not the day of the run, so running the workflow again on the
+# same tag writes the same release.json.
 #
 # - Pushing a tag such as v0.1.0 makes a DRAFT release on GitHub with those files, but only if
 #   the tagged commit is on main and the tests (test.yml) passed on that exact commit. Nothing
@@ -95,7 +97,13 @@ jobs:
             exit 1
           fi
           go="$(bash scripts/release.sh go-version)"
-          built="$(date -u +%Y-%m-%d)"
+          # The date of the commit being built, not of this run, so that running this workflow
+          # again on another day writes the same release.json for the same files.
+          built="$(git show -s --format=%cs "$commit")"
+          if [[ ! "$built" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "::error::Couldn't read the date of commit $commit (got \"$built\")"
+            exit 1
+          fi
           {
             echo "version=$version"
             echo "tag=$tag"
@@ -285,6 +293,13 @@ jobs:
           jq '.files[0].name = "</script><script>alert(1)</script>"' out/files/release.json > "$RUNNER_TEMP/bad.json"
           if python3 -I scripts/build_site.py --release "$RUNNER_TEMP/bad.json"; then
             echo "::error::scripts/build_site.py accepted a release.json the workflow would refuse"
+            exit 1
+          fi
+          # It must also refuse one dated other than its commit, as a run on another day used to
+          # write. This checkout has the commit, so the date check can't be skipped here.
+          jq '.built = "2000-01-01"' out/files/release.json > "$RUNNER_TEMP/bad-date.json"
+          if python3 -I scripts/build_site.py --release "$RUNNER_TEMP/bad-date.json"; then
+            echo "::error::scripts/build_site.py accepted a release.json whose built date isn't its commit's date"
             exit 1
           fi
           # Without --release the page still says "No release yet".

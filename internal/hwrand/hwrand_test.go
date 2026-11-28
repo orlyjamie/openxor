@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -345,6 +346,74 @@ func TestMix(t *testing.T) {
 	n, err := Mix(bytes.NewReader(make([]byte, 10)), iotest.ErrReader(boom)).Read(got)
 	if n != 0 || !errors.Is(err, boom) || !bytes.Equal(got, []byte{0, 0, 0}) {
 		t.Fatalf("a failing reader: got %d bytes, %v, %x", n, err, got)
+	}
+}
+
+// lateCollector stands in for a USB generator whose read goes on after its
+// stream is closed, as closing a device doesn't always end a read: fill waits
+// until release is closed, then gives random bytes.
+type lateCollector struct {
+	reading chan struct{} // closed once fill is waiting
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *lateCollector) fill(b []byte) error {
+	c.once.Do(func() { close(c.reading) })
+	<-c.release
+	rand.Read(b)
+	return nil
+}
+
+func (*lateCollector) close() error { return nil }
+
+// TestCloseClearsLateBlocks closes a stream while its worker waits in a read
+// that closing doesn't end, so Close gives up waiting for it, then lets the
+// read finish. The block the worker extracts from it must be cleared too,
+// not left waiting where nothing will ever clear it. The worker either hands
+// the block over or sees that the stream is closed, at random, so this runs
+// many times to try both.
+func TestCloseClearsLateBlocks(t *testing.T) {
+	saved := closeWait
+	closeWait = 10 * time.Millisecond
+	t.Cleanup(func() { closeWait = saved })
+	s := FromReader("late", "", rand.Reader, 4)
+	s.Check()
+	if !s.OK() {
+		t.Fatalf("a source of random bytes was refused: %v", s.Err)
+	}
+	for i := range 40 {
+		c := &lateCollector{reading: make(chan struct{}), release: make(chan struct{})}
+		s.open = func() (collector, error) { return c, nil }
+		st, err := s.Start(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-c.reading
+		st.Close()
+		close(c.release)
+		st.wg.Wait()
+		if n := len(st.blocks); n != 0 {
+			t.Fatalf("try %d: %d extracted block(s) made after Close were left uncleared", i+1, n)
+		}
+	}
+}
+
+// TestWhyNoOpen checks what openxor says when a USB generator doesn't open in
+// time: on a Mac, it names the /dev/cu version of a /dev/tty port, and on
+// Windows, which waits for neither a port's signals nor a pipe's writer, it
+// doesn't blame either.
+func TestWhyNoOpen(t *testing.T) {
+	if got := whyNoOpen("/dev/tty.usbmodem1101", "darwin"); !strings.Contains(got, " /dev/cu.usbmodem1101, ") {
+		t.Errorf("a Mac's /dev/tty port: %q", got)
+	}
+	for _, goos := range []string{"darwin", "linux"} {
+		if got := whyNoOpen("/tmp/rng", goos); !strings.Contains(got, "named pipe") {
+			t.Errorf("%s: %q", goos, got)
+		}
+	}
+	if got := whyNoOpen("COM3", "windows"); strings.Contains(got, "named pipe") || strings.Contains(got, "signal") {
+		t.Errorf("windows: %q", got)
 	}
 }
 

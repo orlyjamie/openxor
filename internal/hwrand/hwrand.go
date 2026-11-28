@@ -46,6 +46,9 @@
 //     or a serial port (/dev/ttyACM0, /dev/cu.usbmodem…, COM3), read raw,
 //     with no drivers. A serial port is switched to raw 8-bit bytes first.
 //     An ordinary file is refused: it would give the same bytes every time.
+//     So is a device that doesn't open within 10 seconds, such as a Mac's
+//     /dev/tty name for a port, which waits for a signal USB generators
+//     don't send, rather than waiting for it for good.
 //
 // # Assumed min-entropy
 //
@@ -131,6 +134,10 @@ const (
 // blockTimeout is how long a stream waits for one block before giving up,
 // for a USB generator that stops sending.
 const blockTimeout = 60 * time.Second
+
+// closeWait is how long Stream.Close waits for the workers to stop. Tests
+// shorten it.
+var closeWait = 5 * time.Second
 
 // collector gathers raw noise. fill must fill all of b. close may be called
 // while fill is running, to stop it.
@@ -433,6 +440,13 @@ func allZero(b []byte) bool {
 // hands them to Read, until the stream stops or something fails.
 func (st *Stream) work(c collector, t *toeplitz) {
 	defer st.wg.Done()
+	// Close waits only closeWait for the workers, because closing a USB
+	// generator doesn't always end a read that is waiting for it. A worker
+	// whose read ends later can still hand over one more block after Close
+	// has cleared the ones waiting, so each worker also clears whatever is
+	// waiting as it ends. Every block is then cleared: by Read once it is
+	// used, or by whichever of Close and the workers looks last.
+	defer st.drain()
 	s := st.src
 	tests := entropy.NewTester(s.Assumed)
 	raw := make([]byte, s.rawBlock)
@@ -532,7 +546,9 @@ func (st *Stream) Made() uint64 {
 	return st.made.Load()
 }
 
-// Close stops the stream's workers and clears the bytes it still holds.
+// Close stops the stream's workers and clears the bytes it still holds. A
+// worker still reading from a USB generator after closeWait clears what it
+// makes when its read ends (see work).
 func (st *Stream) Close() {
 	st.once.Do(func() {
 		close(st.stop)
@@ -546,22 +562,26 @@ func (st *Stream) Close() {
 		}()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(closeWait):
 			// A USB generator can leave a worker waiting in a read that
 			// closing the device doesn't interrupt; it ends with the program.
 		}
-	drain:
-		for {
-			select {
-			case b := <-st.blocks:
-				clear(b)
-			default:
-				break drain
-			}
-		}
+		st.drain()
 		clear(st.buf)
 		st.buf, st.cur = nil, nil
 	})
+}
+
+// drain clears every extracted block waiting to be read.
+func (st *Stream) drain() {
+	for {
+		select {
+		case b := <-st.blocks:
+			clear(b)
+		default:
+			return
+		}
+	}
 }
 
 // Mix returns a reader whose bytes are the XOR of the bytes of every reader
