@@ -4,6 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>openxor walkthrough</title>
+<meta name="description" content="An animated walkthrough of openxor: making two drives, handing one over, posting a scrambled message and reading it.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="openxor">
+<meta property="og:title" content="openxor walkthrough">
+<meta property="og:description" content="An animated walkthrough of openxor: making two drives, handing one over, posting a scrambled message and reading it.">
+<meta property="og:url" content="https://openxor.com/walkthrough">
+<meta property="og:image" content="https://openxor.com/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="openxor: one-time pads that stay secure even if P = NP">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script>
   // Light from 07:00 to 18:59 on the visitor's own clock, dark otherwise. Re-checked every minute.
@@ -170,7 +181,7 @@
 </main>
 </div>
 
-<footer><div class="fin"><nav class="nav" aria-label="site"><a href="index.html">openxor</a><a href="how.html">how it works</a><a href="walkthrough.html" aria-current="page">walkthrough</a><a href="index.html#download">download</a><a href="https://github.com/orlyjamie/openxor">source</a></nav><span>␣ play/pause · ← → step</span></div></footer>
+<footer><div class="fin"><nav class="nav" aria-label="site"><a href="index.html">openxor</a><a href="how.html">how it works</a><a href="walkthrough.html" aria-current="page">walkthrough</a><a href="whitepaper.html">white paper</a><a href="index.html#download">download</a><a href="https://github.com/orlyjamie/openxor">source</a></nav><span>␣ play/pause · ← → step</span></div></footer>
 
 <script>
 (() => {
@@ -386,7 +397,7 @@ const STEPS = [
   { title: "Sam sends a message and posts it",
     who: "Sam",
     text: "Sam types a message. openxor turns it into one line of scrambled text and copies it. Sam posts that line publicly, where anyone can see it.",
-    notes: ["The line doesn't say who it's for.", "Anyone can see it; nobody can read it, even with P = NP.", "Up to about 175 characters fit in one post. Longer messages and files use a bigger block."],
+    notes: ["The line doesn't say who it's for.", "Anyone can see it; nobody can read it, even with P = NP.", "Up to about 170 characters fit in one post. Longer messages and files use a bigger block."],
     run: async a => {
       a.who("Sam");
       await a.lines(MENU);

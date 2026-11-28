@@ -11,7 +11,7 @@ The trade-off is key distribution. Before two parties can communicate, the pad h
 
 > **openxor is experimental and has not been independently audited.** It is not a replacement for TLS, Signal or PGP in everyday use. The command-line tool is still being written: this repository currently holds the design, the website and a placeholder Go module with its test pipeline.
 
-**Website:** [openxor.com](https://openxor.com) · [How it works, in diagrams](https://openxor.com/how) · [Walkthrough](https://openxor.com/walkthrough)
+**Website:** [openxor.com](https://openxor.com) · [How it works](https://openxor.com/how) · [Walkthrough](https://openxor.com/walkthrough) · [White paper (Draft 0.1)](docs/whitepaper.md)
 
 ## Planned features
 
