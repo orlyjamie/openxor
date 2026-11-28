@@ -162,7 +162,7 @@
     <ul class="limits">
       <li><span>—</span><span>One-time pad encryption of text and files. Each pad byte is used once, then erased.</span></li>
       <li><span>—</span><span>One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.</span></li>
-      <li><span>—</span><span>Pads generated from hardware randomness, verified by <code>openxor selftest</code>.</span></li>
+      <li><span>—</span><span>Pads generated from hardware randomness. Every pad byte passes the NIST SP 800-90B health tests, and <code>openxor selftest</code> checks this computer's randomness, the published test results and how long unlocking takes.</span></li>
       <li><span>—</span><span>Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each drive is password-locked (Argon2id, AES-256).</span></li>
       <li><span>—</span><span>Files kept for yourself: <code>openxor scramble</code> turns a file into shards kept in different places: two by default, both required, or any number with <code>--shards</code> and <code>--required</code>.</span></li>
       <li><span>—</span><span>One static binary for macOS, Windows and Linux. No network code, no accounts, no telemetry.</span></li>
@@ -254,7 +254,7 @@ choose 1–4 › <span class="cursor">█</span></pre>
       <tr><td>openxor send</td><td>scramble a message or file for a contact</td></tr>
       <tr><td>openxor receive</td><td>check, unscramble, then wipe those pad bytes</td></tr>
       <tr><td>openxor status</td><td>how much pad is left for each contact</td></tr>
-      <tr><td>openxor selftest</td><td>check this machine's randomness, drive and wipe</td></tr>
+      <tr><td>openxor selftest</td><td>check that openxor works on this computer: the published results, vaults and erasing, the randomness, and how long unlocking takes</td></tr>
       <tr><td>openxor scramble</td><td>turn a file into shards: two by default, both required</td></tr>
       <tr><td>openxor unscramble</td><td>rebuild a file from enough of its shards</td></tr>
       <tr><td>openxor forget</td><td>wipe a contact's pads for good</td></tr>

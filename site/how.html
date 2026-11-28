@@ -188,7 +188,7 @@
       <dt>What's the pickup code?</dt>
       <dd><b>A temporary password for your contact's drive while it travels to them.</b> The person setting up both drives can't choose the other person's password, but the drive still has to be locked on the way (fig. 8).
         <ol class="seq">
-          <li><b>Made.</b> When Jamie sets up the contact, openxor locks Sam's drive with a random code, such as <code>maple orbit river 42</code>.</li>
+          <li><b>Made.</b> When Jamie sets up the contact, openxor locks Sam's drive with a random code, such as <code>maple orbit river stone 42</code>.</li>
           <li><b>Told separately.</b> Jamie gives Sam the code out loud or in a phone call, never in the same parcel or message as the drive. Anyone who intercepts the drive gets a locked drive and no code.</li>
           <li><b>Used once.</b> On first use, Sam types the code and openxor unlocks the drive.</li>
           <li><b>Replaced.</b> Sam chooses their own password straight away. openxor locks the drive with it and destroys the old lock, so the pickup code never works again, and Jamie never knows Sam's password.</li>
@@ -297,7 +297,7 @@
     <p><b>Emergency wipe.</b> If you expect your drive to be taken, you can destroy everything on it in a few seconds, without your password:</p>
     <ol class="seq">
       <li><b>Type the full command</b> <code>openxor forget --no-preserve</code>. It isn't in the menu, has no shortcut and is left out of tab completion, so it can't be run by accident. A misspelling just shows an error.</li>
-      <li><b>Check the drive.</b> openxor names the drive it is about to wipe. If more than one openxor drive is plugged in, you pick one.</li>
+      <li><b>Check the drive.</b> openxor names the vault it is about to wipe: the one in the folder you run it from, or the one you pick if there are several. You can also name it yourself: <code>openxor forget --no-preserve --vault FILE</code>.</li>
       <li><b>Type the three random words</b> openxor shows. They change every time, so a stray keypress, a habit or a script can't confirm the wipe.</li>
       <li><b>Wait three seconds.</b> A countdown runs, and any key cancels it.</li>
       <li><b>openxor destroys the key that unlocks the drive,</b> then checks it's gone. Nothing on the drive can be read again, by anyone, including you.</li>

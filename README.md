@@ -9,20 +9,24 @@ openxor is an open-source command-line toolkit and Go library for information-th
 
 The trade-off is key distribution. Before two parties can communicate, the pad has to travel physically on a removable drive: handed over in person, or posted or couriered in a tamper-evident bag. After that, only the scrambled messages and files travel over the network; the pad itself never does. Every byte sent uses up one byte of the pad, so a new drive has to be handed over or posted when it runs out.
 
-> **openxor is experimental and has not been independently audited.** It is not a replacement for TLS, Signal or PGP in everyday use. The command-line tool is still being written: this repository currently holds the design, the website and a placeholder Go module with its test pipeline.
+> **openxor is experimental and has not been independently audited.** It is not a replacement for TLS, Signal or PGP in everyday use. The command-line tool is still being written, and there is no release yet. You can already generate a pair of vaults, send and read messages and files, and check a computer with `openxor selftest`. For now pads come from the computer's standard randomness, so openxor labels them "standard randomness: not P = NP-proof". Scrambling files into shards, hardware randomness and signed releases are still to come.
 
 **Website:** [openxor.com](https://openxor.com) · [How it works](https://openxor.com/how) · [Walkthrough](https://openxor.com/walkthrough) · [White paper (draft)](docs/whitepaper.md)
 
-## Planned features
+## Features
 
 - One-time pad encryption of text and files. Each pad byte is used once, then erased.
 - One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.
-- Pads generated from hardware randomness, verified by `openxor selftest`.
-- Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each drive is password-locked (Argon2id, AES-256).
+- Every pad byte passes the NIST SP 800-90B health tests, and `openxor selftest` checks this computer's randomness, the published test results and how long unlocking takes.
+- Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each vault is password-locked (Argon2id, AES-256).
+- One program for macOS, Windows and Linux. No network code, no accounts, no telemetry.
+- Go packages for use in other programs: `mac`, `message` and `vault`.
+
+## Planned features
+
+- Pads generated from hardware randomness, mixed with the computer's own.
 - Files kept for yourself: `openxor scramble` turns a file into shards kept in different places: two by default, both required, or any number with `--shards` and `--required`.
-- One static binary for macOS, Windows and Linux. No network code, no accounts, no telemetry.
-- Reproducible builds with signed build provenance.
-- Go packages for use in other programs.
+- One static binary for each system, built reproducibly, with signed build provenance.
 
 ## Why it exists
 
@@ -54,21 +58,30 @@ openxor creates a pad, a big file of random bytes, and saves an identical copy o
 
 The website's [how it works](https://openxor.com/how) page shows each step in diagrams, including several contacts on one drive and what happens if a drive is stolen.
 
+## Commands
+
+| Command | What it does |
+|---|---|
+| `openxor` | interactive menu: pick and unlock a vault, then send, read, generate a pair of vaults or check status; start here |
+| `openxor generate` | generate a pair of vaults with matching pads: yours and your contact's |
+| `openxor open` | open a vault you were given: type its pickup code once, then choose your own password |
+| `openxor send` | scramble a message or file for a contact |
+| `openxor receive` | check, unscramble, then erase those pad bytes |
+| `openxor status` | how much pad is left for each contact |
+| `openxor selftest` | check that openxor works on this computer: the published results, messages, vaults and erasing, the randomness health tests, and how long unlocking takes |
+| `openxor selftest --harder` | the same, but time unlocking with the --harder settings; run it on both computers before generating a pair of vaults with --harder |
+| `openxor forget NAME` | erase a contact's pads for good |
+| `openxor forget --no-preserve [--vault FILE] [--practice]` | emergency wipe of a whole vault without its password, confirmed by typing three random words and a 3-second countdown that any key cancels; --practice deletes nothing |
+
+Run `openxor help` for every option.
+
 ## Planned commands
 
 | Command | What it does |
 |---|---|
-| `openxor` | interactive menu; start here |
-| `openxor generate` | generate a pair of vaults with matching pads: yours and your contact's |
-| `openxor send` | scramble a message or file for a contact |
-| `openxor receive` | check, unscramble, then erase those pad bytes |
-| `openxor status` | how much pad is left for each contact |
-| `openxor selftest` | check this machine's randomness, drive and erasing |
 | `openxor scramble` | turn a file into shards: two by default, both required |
 | `openxor scramble --shards 3 --required 2` | three shards, any two rebuild the file |
 | `openxor unscramble` | rebuild a file from enough of its shards |
-| `openxor forget` | erase a contact's pads for good |
-| `openxor forget --no-preserve` | emergency wipe of everything on a drive, confirmed by typing three random words |
 
 ## What survives P = NP
 
@@ -120,19 +133,26 @@ gh attestation verify openxor-<version>-<os>-<arch> --repo orlyjamie/openxor
 
 | Path | Contents |
 |---|---|
-| `cmd/openxor/` | the command-line tool (placeholder for now) |
+| `cmd/openxor/` | the command-line tool |
 | `mac/` | the one-time MAC (white paper section 4.2) |
 | `message/` | the message format and its `oxr:` and block encodings (section 7) |
 | `vault/` | the locked vault file holding contacts and pads (sections 6, 8 and 9) |
+| `internal/cli/` | the commands, the interactive menu and the emergency wipe |
+| `internal/entropy/` | the NIST SP 800-90B health tests that `openxor generate` runs on its randomness |
+| `internal/vectors/` | the published test vectors (white paper appendix A) and the test pad they are made from |
+| `internal/words/` | the EFF long word list, for pickup codes and the emergency wipe's three words |
 | `internal/pad/` | one-time pad primitives (XOR so far) |
+| `docs/whitepaper.md` | the white paper: the design in full |
+| `scripts/check_vectors.py` | checks the test vectors with a second implementation, written in Python from the white paper alone |
 | `.github/workflows/test.yml` | tests on macOS, Windows and Linux, x64 and ARM, on every push |
+| `.github/workflows/tidy.yml` | run by hand to compute `go.mod` and `go.sum` on GitHub's machines |
 | `site/` | the website: `index.html`, `how.html`, `walkthrough.html` |
 | `site/art/` | line drawings used in the website's figures |
 | `scripts/build_site.py` | builds the website into `dist/site/` with a strict Content-Security-Policy |
 
 ## Development
 
-Tests run on GitHub Actions on six machines: macOS (Apple silicon and Intel), Windows (x64 and ARM) and Linux (x64 and ARM), plus a cross-build of every release target. Nothing needs to run on your own machine.
+Tests run on GitHub Actions on six machines: macOS (Apple silicon and Intel), Windows (x64 and ARM) and Linux (x64 and ARM), plus a cross-build of every release target. A separate job checks the published test vectors with a second implementation, written in Python from the white paper alone. Nothing needs to run on your own machine.
 
 The Go module path is `openxor.com`. The website tells Go where the code lives: `scripts/build_site.py` adds a `go-import` line to the home page and writes a small page for every public Go package, and CI checks both the live pages and a real `go install` on every push.
 
