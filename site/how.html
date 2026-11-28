@@ -166,6 +166,15 @@
           <li><b>Unlock.</b> Sam plugs the drive in, types the pickup code and chooses a password.</li>
         </ol>
         The bag check matters because someone who opens the parcel on the way could copy the pad and reseal it, then read every message. A tamper-evident bag doesn't stop that, but it makes it visible.</dd>
+      <dt>What's the pickup code?</dt>
+      <dd><b>A temporary password for your contact's drive while it travels to them.</b> The person setting up both drives can't choose the other person's password, but the drive still has to be locked on the way (fig. 8).
+        <ol class="seq">
+          <li><b>Made.</b> When Jamie sets up the contact, openxor locks Sam's drive with a random code, such as <code>maple orbit river 42</code>.</li>
+          <li><b>Told separately.</b> Jamie gives Sam the code out loud or in a phone call, never in the same parcel or message as the drive. Anyone who intercepts the drive gets a locked drive and no code.</li>
+          <li><b>Used once.</b> On first use, Sam types the code and openxor unlocks the drive.</li>
+          <li><b>Replaced.</b> Sam chooses their own password straight away. openxor locks the drive with it and destroys the old lock, so the pickup code never works again, and Jamie never knows Sam's password.</li>
+        </ol>
+        The pickup code is ordinary encryption, like the password that replaces it. It stops someone who intercepts the drive, but not someone who copies it on the way and has a fast P = NP method.</dd>
       <dt>Can the pad be sent over the internet instead, using multi-party computation or by splitting it across several services?</dt>
       <dd><b>Not safely. It only makes more work for an attacker.</b> Multi-party computation (MPC) protocols either rely on the same public-key maths that P = NP breaks, or need private connections between the people involved before they start, which is exactly what the pad exchange is meant to create. Splitting the pad into pieces sent over different services (say email, Signal and a cloud folder) means an attacker needs every piece. But each piece still travels under ordinary encryption. Anyone who recorded all of them, or later gets the logs from every service, can decrypt them with a fast P = NP method and rebuild the pad. That's more effort, not more safety. Only moving the pad physically closes this off. If you can't meet, post or courier a drive instead (see the question above).</dd>
     </dl>
@@ -226,6 +235,14 @@
   <div class="body">
     <fieldset class="fig"><legend>Fig. 7</legend><div class="scroll"><svg id="f7" viewBox="0 0 640 412" role="img" aria-label="Jamie's drive holds a container of pads for Sam, one for Alex, and room for a new contact; Sam's drive and Alex's drive hold the matching containers, and Alex's drive also has a container for Kai"></svg></div></fieldset>
     <p>Each contact gets a container on the drive: a separate section holding the two pads for that pair of people. Jamie's drive holds Sam's container and Alex's container side by side. Sam's drive and Alex's drive hold the matching copies. Alex's drive also has a container for Kai, someone Jamie has never met: Jamie can't read Alex and Kai's messages, and Alex can't read Jamie and Sam's. Adding a contact adds a new container; nothing already on the drive changes.</p>
+  </div>
+</details>
+
+<details open id="layers">
+  <summary>Fig. 8 · The layers around a pad</summary>
+  <div class="body">
+    <fieldset class="fig"><legend>Fig. 8</legend><div class="scroll"><svg id="f8" viewBox="0 0 640 340" role="img" aria-label="Nested layers: in transit, the drive or vault file, the lock (pickup code then the owner's password), the contact's container, and the two pads at the centre"></svg></div></fieldset>
+    <p>From the outside in: while it travels, a drive can be in a tamper-evident bag, and a vault file is inside a message. The drive or file holds a locked area. Until first use the lock opens with the pickup code, and after that only with the owner's own password. Inside the lock, each contact has a container, and inside each container are the two pads. Only the pads at the centre are safe against a fast P = NP method. Every layer around them protects the pads while they are stored and carried, using ordinary means.</p>
   </div>
 </details>
 
@@ -554,6 +571,37 @@
     txt(s, 193, 204, 'same pads', 'dim sm');
     path(s, 'M361 170 V212 H496 V274', 's thin dash');
     txt(s, 369, 204, 'same pads', 'dim sm');
+  }
+
+  // ---- fig 8: the layers around a pad ----
+  {
+    const s = document.getElementById('f8');
+    const note = (n, y, lines) => {
+      path(s, `M424 ${y - 4} H436`, 's thin dash');
+      txt(s, 442, y, n, 'sm');
+      lines.forEach((l, i) => txt(s, 456, y + i * 15, l, 'dim sm'));
+    };
+    rect(s, 20, 20, 400, 312, 's dash');
+    txt(s, 34, 42, '1. IN TRANSIT');
+    txt(s, 34, 58, 'tamper-evident bag, or a Signal message', 'dim sm');
+    rect(s, 40, 72, 360, 246);
+    txt(s, 54, 94, '2. DRIVE OR VAULT FILE');
+    art(s, 'ssd', 330, 80, 54);
+    rect(s, 60, 128, 320, 174);
+    lock(s, 352, 134);
+    txt(s, 74, 150, '3. LOCKED');
+    txt(s, 74, 166, 'pickup code, then sam\'s own password', 'dim sm');
+    rect(s, 80, 180, 280, 110);
+    txt(s, 94, 200, '4. CONTAINER: JAMIE');
+    rect(s, 90, 210, 260, 72, 's thin');
+    txt(s, 102, 228, '5. THE PADS', 'sm');
+    txt(s, 102, 250, 'jamie → sam', 'dim sm'); cells(s, 200, 241, 14, 10, A);
+    txt(s, 102, 272, 'sam → jamie', 'dim sm'); cells(s, 200, 263, 14, 10, B);
+    note('1', 42, ['shows if someone opened', 'it on the way']);
+    note('2', 94, ['what you carry or keep']);
+    note('3', 150, ['stops anyone who finds', 'or intercepts it;', 'not P = NP-proof']);
+    note('4', 200, ['one per contact']);
+    note('5', 228, ['messages unreadable', 'even with P = NP']);
   }
 })();
 </script>
