@@ -1,31 +1,125 @@
 # openxor
 
-One-time pads for two people who can meet once.
+openxor is an open-source command-line toolkit and Go library for information-theoretically secure cryptography. It implements one-time pad encryption with one-time message authentication for messages and files, and threshold secret sharing for storage. None of these rely on a computational hardness assumption, so their security is unaffected by quantum computers, new cryptanalysis or a proof that P = NP.
 
-When two people meet in person, openxor fills two drives with the same truly random noise. After that, every message spends fresh pad bytes and wipes them. There's no key to solve, so it holds even if someone proves P = NP.
+The trade-off is key distribution. Before two parties can communicate, the pad has to travel physically on a removable drive: handed over in person, or posted or couriered in a tamper-evident bag. After that, only the scrambled messages and files travel over the network; the pad itself never does. Every byte sent uses up one byte of the pad, so a new drive has to be handed over or posted when it runs out.
 
-> **Status: experimental, and the code hasn't been written yet.** This repo holds the design and a mock of the website. Nothing has been audited, so don't rely on it where a mistake could put someone in danger.
+> **openxor is experimental and has not been independently audited.** It is not a replacement for TLS, Signal or PGP in everyday use. The command-line tool is still being written: this repository currently holds the design, the website and a placeholder Go module with its test pipeline.
 
-## What's here
+**Website:** [openxor.pages.dev](https://openxor.pages.dev) · [How it works, in diagrams](https://openxor.pages.dev/how) · [Walkthrough](https://openxor.pages.dev/walkthrough)
 
-- `site/index.html`: the website (mock)
-- `site/walkthrough.html`: an animated walkthrough of a first meeting
+## Planned features
 
-Open either file in a browser. Neither loads anything from the network unless you press "check these against GitHub" on the download section.
+- One-time pad encryption of text and files. Each pad byte is used once, then erased.
+- One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.
+- Pads generated from hardware randomness, verified by `openxor selftest`.
+- Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each drive is password-locked (Argon2id, AES-256).
+- Threshold secret sharing (k-of-n) for files and secrets: `openxor split` and `openxor join`.
+- One static binary for macOS, Windows and Linux. No network code, no accounts, no telemetry.
+- Reproducible builds with signed build provenance.
+- Go packages for use in other programs.
 
-## Releases and verification (planned)
+## Why it exists
+
+Almost all security online rests on the assumption that certain maths problems are too hard to solve. Nobody has proven that assumption, and most researchers expect it to hold. Whether P equals NP is the best-known open question about it.
+
+If it turned out that P = NP, and a fast method came with the proof, the consequences would arrive all at once. HTTPS, VPNs, messaging apps, software update signatures and password vaults would stop being trustworthy, along with any traffic recorded in the years before. Nothing new could be set up securely online either, because the setup itself would run over the broken systems. You couldn't trust anything you received over the internet.
+
+That is why openxor has to exist before it is needed. A one-time pad depends on bytes two people already share. Anyone who starts looking for a safe way to share them after public-key encryption has failed will find there isn't one left online.
+
+This is preparation, not a prediction. P = NP may never be proven, and a proof may never come with a method fast enough to matter. If that's how it turns out, openxor will have cost a drive and an afternoon, and that is a good outcome too.
+
+## Use cases
+
+- **People who see each other now and then.** Colleagues, family members, a lawyer and a client: set up once when you meet, then exchange messages and files over any channel for years.
+- **Someone far away.** Make both drives yourself and post or courier one in a tamper-evident bag. Send the pickup code separately, for example in a phone call. Nobody has to travel.
+- **Files that must stay private for decades.** Contracts, medical or legal records, source material: anything someone could record today and try to read in ten or twenty years.
+- **A channel prepared in advance.** If public-key encryption ever fails, people who already hold pads can keep communicating.
+- **Secrets you keep yourself.** Split recovery phrases, password manager exports or signing keys into shares kept in different places, with `openxor split`.
+
+## How it works
+
+openxor creates a pad, a big file of random bytes, and saves an identical copy on two drives. In fact it makes two pads per contact: one only for messages Jamie sends to Sam, the other only for messages Sam sends to Jamie.
+
+1. **Make.** Plug two drives into your computer: USB sticks, SSDs, SD cards, anything. openxor saves the same pads on both.
+2. **Give.** Hand one drive to your contact in person, or post it in a tamper-evident bag. The pickup code goes separately: said out loud or in a phone call, never in the same parcel.
+3. **Send.** openxor scrambles your message using the next unused bytes of the pad, about one per letter, and erases those bytes from your drive. You send the scrambled text any way you like, even as a public post.
+4. **Read.** Your contact pastes the scrambled text into openxor, which unscrambles it with the same bytes from their drive, then erases them there too. No copy of those bytes exists any more, so that text can never be unscrambled again.
+5. **Renew.** When the pad runs low, make new drives and hand over or post one again. openxor tells you how much is left.
+
+The website's [how it works](https://openxor.pages.dev/how) page shows each step in diagrams, including several contacts on one drive and what happens if a drive is stolen.
+
+## Planned commands
+
+| Command | What it does |
+|---|---|
+| `openxor` | interactive menu; start here |
+| `openxor make` | set up a new contact on two drives |
+| `openxor send` | scramble a message or file for a contact |
+| `openxor receive` | check, unscramble, then erase those pad bytes |
+| `openxor status` | how much pad is left for each contact |
+| `openxor selftest` | check this machine's randomness, drive and erasing |
+| `openxor split` | split any file into shares; any k of n rebuild it |
+| `openxor join` | rebuild a split file from its shares |
+| `openxor forget` | erase a contact's pads for good |
+| `openxor forget --no-preserve` | emergency wipe of everything on a drive, confirmed by typing three random words |
+
+## What survives P = NP
+
+| | today | fast P = NP |
+|---|---|---|
+| HTTPS / TLS | safe | readable |
+| VPNs | safe | readable |
+| Signal, PGP | safe | readable |
+| Password vaults | safe | cracked |
+| openxor messages and files | safe | safe |
+
+The password lock on each drive is ordinary encryption (Argon2id, AES-256). It stops someone who finds your drive today, but not someone with a fast P = NP method who also has the drive. Keep the drive physically safe.
+
+## Limits
+
+- The pad has to travel physically, in person or by post. That is the whole point, and the whole cost.
+- One byte of pad per byte sent. A gigabyte covers years of text, or one gigabyte-sized file.
+- It hides what you say, not that you're talking or when.
+- If someone steals your drive, they can read unread and future messages once they have your password, or without it if a fast P = NP method ever exists. Messages already read stay safe, because their pad bytes are erased.
+- USB sticks, SSDs and SD cards can keep stray old copies of erased bytes. Destroy old drives physically.
+- Malware on your computer beats any cipher. Use a machine you trust.
+
+## Verifying downloads (planned)
 
 GitHub Actions will build each release from a tagged commit, and each release will include:
 
 - reproducible Go builds, so anyone can rebuild a release and get byte-identical files;
 - a `SHA256SUMS` file and a signed build-provenance attestation for every binary;
-- the release's file list and fingerprints, written into `site/index.html` by the same workflow, so the website never shows hand-copied hashes.
+- the release's file list and fingerprints, written into the website by the same workflow, so the site never shows hand-copied hashes.
 
 To verify a download:
 
 ```
 shasum -a 256 openxor-<version>-<os>-<arch>
 gh attestation verify openxor-<version>-<os>-<arch> --repo orlyjamie/openxor
+```
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `cmd/openxor/` | the command-line tool (placeholder for now) |
+| `internal/pad/` | one-time pad primitives (XOR so far) |
+| `.github/workflows/test.yml` | tests on macOS, Windows and Linux, x64 and ARM, on every push |
+| `site/` | the website: `index.html`, `how.html`, `walkthrough.html` |
+| `site/art/` | line drawings used in the website's figures |
+| `scripts/build_site.py` | builds the website into `dist/site/` with a strict Content-Security-Policy |
+
+## Development
+
+Tests run on GitHub Actions on six machines: macOS (Apple silicon and Intel), Windows (x64 and ARM) and Linux (x64 and ARM), plus a cross-build of every release target. Nothing needs to run on your own machine.
+
+The website has no build dependencies. To publish it:
+
+```
+python3 scripts/build_site.py
+wrangler pages deploy dist/site --project-name openxor --branch main
 ```
 
 ## Author
