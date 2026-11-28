@@ -428,7 +428,8 @@ func (m *menu) askName(prompt string) (string, error) {
 }
 
 // askNewFile asks where to save a new vault, offering def, and asks again if
-// a file is already there.
+// a file is already there. A folder, such as a USB stick dragged into the
+// window, gets the vault inside it, with def's file name.
 func (m *menu) askNewFile(prompt, def string) (string, error) {
 	for {
 		typed, err := askDefault(m.c, m.stderr, prompt, def)
@@ -439,7 +440,9 @@ func (m *menu) askNewFile(prompt, def string) (string, error) {
 		if path == "" {
 			continue
 		}
-		if filepath.Ext(path) == "" {
+		if st, err := os.Stat(path); err == nil && st.IsDir() {
+			path = filepath.Join(path, filepath.Base(def))
+		} else if filepath.Ext(path) == "" {
 			path += ".oxv"
 		}
 		if _, err := os.Stat(path); err == nil {

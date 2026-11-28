@@ -305,6 +305,25 @@ func TestMenuGenerate(t *testing.T) {
 	}
 }
 
+func TestMenuGenerateIntoFolder(t *testing.T) {
+	t.Chdir(setUpPair(t))
+	if err := os.Mkdir("usb", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A folder, such as Alex's USB stick, is typed where Alex's vault goes:
+	// the vault is saved inside it, with the suggested file name.
+	_, errOut, code := runScript(t, newScript("1", jamiePW, "3", "alex", "", "usb", "16KB", "5"))
+	if code != 0 {
+		t.Fatalf("menu: code %d\n%s", code, errOut)
+	}
+	if info, err := vault.Inspect(filepath.Join("usb", "alex.oxv")); err != nil || !info.Pickup {
+		t.Errorf("alex.oxv should be inside the folder, locked with a pickup code: %+v, %v", info, err)
+	}
+	if _, err := os.Stat("usb.oxv"); err == nil {
+		t.Error("the folder's name was used as a file name next to it")
+	}
+}
+
 func TestMenuEndOfInput(t *testing.T) {
 	t.Chdir(setUpPair(t))
 	// The input ends (Ctrl-D) at the menu: openxor closes the vault and stops.
