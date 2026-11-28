@@ -200,10 +200,13 @@ func TestClock(t *testing.T) {
 	if step <= 0 || step > 1000 {
 		t.Fatalf("the clock moves in steps of %.1f ns", step)
 	}
+	// On Windows, Go's own clock, which time.Sleep goes by, moves only at each
+	// timer interrupt, up to 15.6 ms apart, so a sleep can end that much early
+	// by a finer clock. Half the time still catches a clock rate that's wrong.
 	a := now()
-	time.Sleep(10 * time.Millisecond)
-	if secs := float64(now()-a) / clockHz(); secs < 0.009 || secs > 1 {
-		t.Fatalf("a 10 ms sleep measured %.4f seconds", secs)
+	time.Sleep(50 * time.Millisecond)
+	if secs := float64(now()-a) / clockHz(); secs < 0.025 || secs > 1 {
+		t.Fatalf("a 50 ms sleep measured %.4f seconds", secs)
 	}
 }
 
