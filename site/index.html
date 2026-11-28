@@ -310,8 +310,11 @@ $ shasum -a 256 <span class="fname">openxor-0.1.0-darwin-arm64</span>
 $ gh attestation verify <span class="fname">openxor-0.1.0-darwin-arm64</span> --repo orlyjamie/openxor
 
 <span class="dim"># 3. or rebuild it yourself and compare fingerprints</span>
+<span class="dim">#    (needs Go and git; on Windows, type these into Git Bash)</span>
 $ git clone https://github.com/orlyjamie/openxor && cd openxor
-$ git checkout <span class="tagname">v0.1.0</span> && make reproduce</pre>
+$ git checkout <span class="tagname">v0.1.0</span> && scripts/release.sh build <span class="vername">0.1.0</span> rebuilt
+$ curl -fsSLO https://github.com/orlyjamie/openxor/releases/download/<span class="tagname">v0.1.0</span>/SHA256SUMS
+$ diff SHA256SUMS rebuilt/SHA256SUMS && echo "identical to the release"</pre>
     </fieldset>
   </div>
 </details>
@@ -328,7 +331,7 @@ $ git checkout <span class="tagname">v0.1.0</span> && make reproduce</pre>
 
 <footer><div class="fin"><nav class="nav" aria-label="site"><a href="index.html" aria-current="page">openxor</a><a href="how.html">how it works</a><a href="walkthrough.html">walkthrough</a><a href="whitepaper.html">white paper</a><a href="index.html#download">download</a><a href="https://github.com/orlyjamie/openxor">source</a></nav><span id="modeNote"></span></div></footer>
 
-<!-- Written by .github/workflows/release.yml at release time. null = nothing released yet. -->
+<!-- Filled in from the release's release.json by scripts/build_site.py --release when the site is built. null = nothing released yet. -->
 <script type="application/json" id="release">null</script>
 
 <script>
@@ -383,6 +386,7 @@ $ git checkout <span class="tagname">v0.1.0</span> && make reproduce</pre>
       li.append(a, h); ul.append(li);
     }
     document.querySelectorAll('.tagname').forEach(e => e.textContent = rel.tag);
+    document.querySelectorAll('.vername').forEach(e => e.textContent = rel.version);
     $('liveBtn').hidden = false;
   }
 
