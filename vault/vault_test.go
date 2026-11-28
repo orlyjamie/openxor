@@ -258,6 +258,18 @@ func TestPasswords(t *testing.T) {
 	}
 }
 
+func TestInspect(t *testing.T) {
+	p := newPair(t, 64, 64)
+	ia, err := Inspect(p.pathA)
+	if err != nil || ia.Pickup || ia.Settings != testSettings {
+		t.Fatalf("Jamie's vault: %+v, %v", ia, err)
+	}
+	ib, err := Inspect(p.pathB)
+	if err != nil || !ib.Pickup {
+		t.Fatalf("Sam's vault should report a pickup code: %+v, %v", ib, err)
+	}
+}
+
 func TestTamperedChunk(t *testing.T) {
 	p := newPair(t, 4096, 4096)
 	c, _ := p.a.find("sam")
