@@ -1,8 +1,8 @@
 # openxor white paper
 
-**Draft 0.2 · 29 November 2026 · Jamieson O'Reilly**
+**Draft 0.3 · 29 November 2026 · Jamieson O'Reilly**
 
-> **Status.** This is a design draft for review. openxor is being built to this specification in its [GitHub repository](https://github.com/orlyjamie/openxor). At Draft 0.2, the one-time MAC, the message format, the vault, the health tests and the commands `generate`, `open`, `send`, `receive`, `status`, `forget` and `selftest` exist, along with the interactive menu, the emergency wipe and the test vectors in appendix A. Hardware randomness, `scramble` and `unscramble`, and signed releases are still in progress. Nothing has been audited, and every format below may change before version 1.0. Changes are listed in the change log at the end. Where the draft makes a choice that is not settled, it says so and lists the question under [Open questions](#open-questions).
+> **Status.** This is a design draft for review. openxor is being built to this specification in its [GitHub repository](https://github.com/orlyjamie/openxor). At Draft 0.3, the one-time MAC, the message format, the vault, hardware randomness, the health tests and the commands `generate`, `open`, `send`, `receive`, `status`, `forget`, `scramble`, `unscramble` and `selftest` exist, along with the interactive menu, the emergency wipe, the test vectors in appendix A and the release workflow. Shards made from hardware randomness, test vectors for the shard format and the first release are still in progress. Nothing has been audited, and every format below may change before version 1.0. Changes are listed in the change log at the end. Where the draft makes a choice that is not settled, it says so and lists the question under [Open questions](#open-questions).
 
 ## Contents
 
@@ -67,7 +67,7 @@ openxor also provides threshold secret sharing (k of n), for keeping a file safe
 
 ### The attacker cannot (assumptions)
 
-- predict the output of at least one of the randomness sources used to make the pad (section 5);
+- predict the output of at least one of the hardware randomness sources used to make the pad better than openxor assumes (section 5.7);
 - copy a pad during delivery without it being noticed, for pads delivered by hand or in a checked tamper-evident bag;
 - run code on either party's computer while it is in use.
 
@@ -104,28 +104,102 @@ tag = (h + s) mod p,  written as 16 bytes little-endian
 
 ### 4.3 Threshold secret sharing
 
-For storage, openxor scrambles a file into `n` shards so that any `k` rebuild it and any `k − 1` reveal nothing about it (Shamir 1979). Each byte is shared independently with a random polynomial of degree `k − 1` over GF(2^8), so `n` is at most 255. The 2-of-2 case is equivalent to XOR with a random file of the same length. Section 10 describes the shard format.
+For storage, openxor scrambles a file into `n` shards so that any `k` rebuild it and any `k − 1` reveal nothing about it (Shamir 1979). Each byte is shared independently with a random polynomial of degree `k − 1` over GF(2^8), so `n` is at most 255. The same arithmetic is used for every `k` and `n`, including the default of two shards with both required: each shard on its own is uniformly random, as it would be with XOR against a random file. `k` must be at least 2, because with `k` = 1 every shard would be a plain copy of the file. Multiplication and inversion in GF(2^8) run in constant time, without lookup tables indexed by secret bytes. As with a pad, this holds only if the random coefficients are truly random (section 5). For now they come from the operating system's generator, through the same health tests as pads, and `scramble` says the shards are not yet P = NP-proof. Section 10 describes the shard format.
 
 ## 5. Randomness
 
-The one-time pad is only as good as its randomness. A pad made by stretching a short seed with a deterministic generator is not a one-time pad: an attacker who can solve for the seed, which a fast P = NP algorithm could do given some known plaintext, recovers the whole pad. Every operating system's standard generator (`getrandom` on Linux, `BCryptGenRandom` on Windows, `SecRandomCopyBytes` on macOS) works this way.
+The one-time pad is only as good as its randomness. A pad made by stretching a short seed with a deterministic generator is not a one-time pad: an attacker who can solve for the seed, which a fast P = NP algorithm could do given some known plaintext, recovers the whole pad. Every operating system's standard generator (`getrandom` on Linux, `BCryptGenRandom` on Windows, `SecRandomCopyBytes` on macOS) works this way. So openxor makes every pad byte from physical noise that was never computed from anything, and uses the standard generator only as a backstop.
 
-openxor therefore builds every pad byte as
+### 5.1 Sources
+
+openxor uses every source it finds.
+
+**1. Timing jitter, on every computer.** Each worker repeats a fixed piece of work: a chain of dependent loads and stores across 4 MiB of memory, mixed with arithmetic. It reads a clock after each repetition. How long the same work takes varies unpredictably, with cache and memory timing, interrupts, and the processor's clock and power management. The low 8 bits of each time difference are one raw sample.
+
+- This follows the design of the jitterentropy library (Müller), with two differences. There is no hash-based conditioning, because the extractor in section 5.4 replaces it. There is no "loop shuffle", which varies the amount of work by earlier timings: that spreads the timings out without adding randomness, and so inflates the estimates in section 5.3.
+- Each timing is counted in its clock's own ticks: the processor's time-stamp counter (`RDTSC`) on x86-64 Windows, the generic timer (`CNTVCT_EL0`) on Arm Linux, the system counter on Macs (Go's nanosecond readings turned back into the counter's ticks, which is exact), `QueryPerformanceCounter` (10 MHz) on Arm Windows, and Go's nanosecond clock on x86-64 Linux. Go's own clock on Windows moves only at each timer interrupt, which is far too coarse to see jitter.
+- A clock that counts in nanoseconds more finely than it really ticks, such as Apple silicon's 24 MHz counter read through Go's clock, adds a nanosecond of rounding to some timings. That rounding is not noise and would raise the estimates in section 5.3, so openxor removes it.
+- At start-up the work per sample is calibrated. It doubles until 16,384 timings from one worker reach 2 bits on both the most common value and the lag prediction estimates. Timings then spread over many ticks, even of a coarse clock, and don't simply repeat the one before.
+- openxor runs one worker per processor core but one, up to eight.
+
+**2. The processor's noise instruction,** where the processor has one and the operating system says so.
+
+- `RDSEED` on Intel (since 2014) and AMD (since 2017) x86-64 processors.
+- `RNDRRS` on Arm processors with FEAT_RNG, as reported by Linux's `rng` hardware capability or by Windows's record of `ID_AA64ISAR0_EL1` for every core.
+- openxor never executes an instruction it hasn't been told is there, and asks again when the processor says no value is ready. Apple silicon Macs offer neither instruction.
+
+**3. A USB hardware random number generator,** with `--rng PATH`: any device that appears as a device file, a serial port or a pipe (`/dev/ttyACM0`, `/dev/cu.usbmodem…`, `COM3`). It is read raw, with no drivers, and a serial port is first switched to raw 8-bit bytes. openxor refuses an ordinary file, which would give the same bytes every time it is read.
+
+### 5.2 How much randomness openxor counts
+
+openxor credits each raw byte with a fixed, deliberately low min-entropy, and never extracts more than that.
+
+| Source | Raw sample | Credited min-entropy | Needed at start-up |
+|---|---|---|---|
+| Timing jitter | low 8 bits of one timing | 1/2 bit | 1 bit |
+| Processor noise instruction | one byte of output | 4 bits | 4 bits |
+| USB generator | one byte | 2 bits | 2 bits |
+
+- **Timing jitter** gets 1/2 bit because its samples are the least well understood. The estimates measure 2 to 8 bits per sample on the processors openxor is tested on, but they look only at the samples themselves. An attacker who knew the processor's state could predict more than the estimates suggest. Crediting a small fraction of what is measured leaves room for that.
+- **The processor instructions** get half of what Intel, AMD and Arm specify. Their output has passed through the vendor's own conditioning (for Intel, AES-CBC-MAC), which openxor can't inspect, so openxor treats it as raw noise.
+- **USB generators** get a quarter. Some whiten their output and some send raw noise, and openxor can't tell which.
+
+### 5.3 Health tests
+
+- **Every raw byte** passes the repetition count and adaptive proportion tests of NIST SP 800-90B, with cutoffs computed for the source's credited min-entropy H and a false alarm rate of 2^−64. The repetition count cutoff is 1 + ⌈64/H⌉: 129 equal samples in a row for jitter, 17 for an instruction, 33 for a USB generator. The adaptive proportion cutoff, over windows of 512 bytes, is the smallest count that working randomness reaches with probability at most 2^−64.
+- **Every block of raw bytes** must have a most common value estimate (SP 800-90B section 6.3.1) of at least the credited rate.
+- **At start-up,** every worker collects 16 KiB, which is then thrown away. The source is refused unless the smaller of the most common value and lag prediction (section 6.3.8) estimates reaches the level in the table. Timing jitter first tries again with twice the work per sample, up to a limit.
+- **The standard generator, and every extracted byte,** pass the same two tests assuming full entropy: the same byte 9 times in a row fails, and so does a window's first byte coming 27 times in 512. For extracted bytes, this catches a fault in openxor itself.
+
+A failure at any point stops `openxor generate` (section 8.1), and the bytes that failed are never used. These tests catch a source that has broken down, or that measures clearly below what openxor counts. They can't prove that its output is unpredictable.
+
+### 5.4 Extraction
+
+Raw noise isn't uniformly random, so openxor extracts it with a Toeplitz-matrix universal hash, which needs no computational assumption.
+
+- A block of n raw bits x becomes m output bits y = T·x over GF(2).
+- T is the m × n Toeplitz matrix T[i][j] = s[i − j + n − 1], made from n + m − 1 seed bits s. Bit i of a byte string is bit i mod 8 of byte ⌊i/8⌋.
+- Toeplitz matrices form a universal hash family (Krawczyk 1994). So by the leftover hash lemma (Impagliazzo, Levin and Luby 1989): if a block has min-entropy at least k given everything before it, and the seed is independent of the noise, the output is within statistical distance 2^−(k−m)/2 of uniform, even to someone who knows the seed.
+- openxor sets m to k − 128, rounded down to a multiple of 64. Each block is then within 2^−64 of uniform, and a 1 GB pad of about 4 million blocks is within 2^−42.
+
+| Source | Block | Credited min-entropy | Output |
+|---|---|---|---|
+| Timing jitter | 4,096 samples (32,768 bits) | 2,048 bits | 1,920 bits |
+| Processor noise instruction | 1,024 bytes (8,192 bits) | 4,096 bits | 3,968 bits |
+| USB generator | 2,048 bytes (16,384 bits) | 4,096 bits | 3,968 bits |
+
+The seed is drawn from the operating system's generator each time openxor starts a source. It needs no secrecy, only independence from the noise. Physical noise can't depend on the seed, and a fresh seed means even a device built to defeat one particular matrix can't know which matrix will be used. No hash function is used as the extractor. Known answers are in `internal/hwrand/testdata/toeplitz.json`, and `scripts/check_extractor.py` checks them with a second implementation.
+
+### 5.5 Mixing
+
+Each pad byte is the XOR of the extracted output of every hardware source and the operating system's generator:
 
 ```
-pad = H XOR S
+pad = E1 XOR E2 XOR … XOR S
 ```
 
-where `H` comes from a hardware entropy source and `S` from the operating system's generator. XOR with an independent value cannot make a uniformly random input less random, so the pad is uniformly random as long as at least one of the two is, and `S` protects against a faulty or subverted hardware source.
+XOR with an independent value can't make uniform bytes less uniform. So the pad is uniformly random as long as any one input is, and `S` guards against a faulty or subverted hardware source.
 
-**Hardware sources,** in order of preference:
+The vault records "hardware randomness" for a pair of vaults only if at least one hardware source, credited as above, covered every pad byte. Generation stops at the first failure, so this holds whenever a pair is finished with any hardware source.
 
-1. an external hardware random number generator on USB, read raw and conditioned by openxor;
-2. the CPU's entropy instruction where the operating system lets programs use it: `RDSEED` on x86, `RNDRRS` on Arm processors that have it.
+### 5.6 When there is no hardware source
 
-**Health tests.** Raw hardware output passes the repetition count test and the adaptive proportion test from NIST SP 800-90B before use. Until hardware sources are supported, `openxor generate` runs the same tests on the operating system's generator. Each byte is one sample. The tests assume full entropy (8 bits per byte) and allow a false alarm with probability at most 2^−64: the repetition count test fails when one byte value comes 9 times in a row, and the adaptive proportion test fails when the first byte of a 512-byte window comes 27 times in it. If a test fails, `openxor generate` stops. The tests catch a source that has broken down; they cannot show that its output is unpredictable.
+If openxor finds no source it can use, `openxor generate` makes nothing unless the user adds `--standard-randomness`; the menu asks instead. Pads made that way come from the operating system's generator alone, through the full-entropy health tests. They are permanently labelled in the vault, and `openxor status` shows them as "standard randomness: not P = NP-proof". In practice this happens only if timing jitter is refused, and it works on every computer openxor is tested on.
 
-**When no hardware source is available,** for example on Apple silicon Macs, which as far as we know do not expose a hardware random instruction to programs, openxor will make pads only with an explicit `--standard-randomness` flag. Pads made that way are permanently labelled in the vault and shown as "standard randomness: not P = NP-proof" by `openxor status`. Until openxor supports hardware sources, it makes every pad from the operating system's generator alone, without the flag, and labels it the same way. This is an open question (Open question 2).
+`openxor scramble` doesn't use hardware randomness yet. It makes shards from the operating system's generator, through the same full-entropy health tests, and says the shards are not yet P = NP-proof (section 10).
+
+### 5.7 What you have to trust
+
+A pad made with hardware randomness is P = NP-proof if all of these hold:
+
+- **At least one hardware source has the min-entropy openxor credits it with,** given everything an attacker knows. The health tests and estimates can refuse a source that clearly falls short, but no test can prove this.
+- **For timing jitter,** the processor's timing variations are unpredictable to the attacker. Someone running code on the computer while the pads are made could watch or steer them. That is the compromised computer this paper already excludes (section 3).
+- **For the noise instruction,** the processor vendor's design and manufacture. A subverted instruction could pass every test, which is why its output is always mixed in and never used alone.
+- **For a USB generator,** the device.
+- **The extractor's seed is independent of the noise.**
+- **openxor does what this section says.** It is open source and builds reproducibly (section 13).
+
+Not needed: the secrecy of the operating system's generator, any hash function, or any unproven mathematical problem. `openxor selftest` lists each source on the computer, whether it passed the health tests, its measured estimate and its speed.
 
 ## 6. Vaults, containers and pads
 
@@ -182,6 +256,10 @@ On first use, the recipient types the pickup code, chooses their own password, a
 
 The pickup code must travel separately from the vault (out loud, in a phone call), so that intercepting one does not give the other. Like the password, it is computational protection only.
 
+### 6.6 One openxor at a time
+
+While a vault is open, openxor holds an exclusive lock on its file: `flock` on macOS and Linux, and `LockFileEx` on Windows, on one byte far past the end of the file so that the header stays readable. A second openxor that tries to open the same vault is told it is open in another window, before any password is asked for, so two programs can't take the same pad bytes at once. The emergency wipe (section 8.8) doesn't wait for the lock. On a file system that can't lock files, such as some network shares, the vault opens without one, and that protection is lost.
+
 ## 7. The message format
 
 ### 7.1 Binary form
@@ -213,7 +291,7 @@ Text up to 256 bytes is rounded up to a multiple of 16 bytes. Longer text and al
 
 ### 7.3 Encodings
 
-- **One line,** for posts and chat: `oxr:` followed by the message in unpadded URL-safe Base64. A 280-character post holds a text message of up to about 170 characters.
+- **One line,** for posts and chat: `oxr:` followed by the message in unpadded URL-safe Base64. A 280-character post holds a text message of up to about 170 characters. At a terminal on macOS or Linux, openxor reads a pasted message with the terminal's line mode switched off, so a line of any length arrives whole; in line mode, macOS keeps only about 1024 characters of a line and Linux about 4096.
 - **Block,** for email and longer text: `-----BEGIN OPENXOR MESSAGE-----`, Base64 in 64-character lines, `-----END OPENXOR MESSAGE-----`.
 - **File:** the binary message, saved with a neutral name such as `msg-0007.oxr`. The original file name travels inside the ciphertext.
 
@@ -228,10 +306,13 @@ To anyone without the pad: the rounded length, and the offset. The offset reveal
 `openxor generate` creates a pair of vaults holding matching pads: the user's own and one for their contact. If the user's vault already exists, the new pads are added to it alongside the pads for other contacts.
 
 1. The user plugs in two drives, or names two vault files.
-2. openxor creates or unlocks the user's own vault, and creates a vault for the contact locked with a new pickup code.
-3. openxor generates two pads (section 5) and writes them, chunk by chunk, to both vaults. Nothing is written to the computer's own disk.
-4. openxor reads both vaults back and checks that the pads are identical, then copies the program onto the contact's drive.
-5. openxor shows the pickup code once.
+2. openxor checks every hardware randomness source (section 5) and says which it will use. Without `--size`, it picks a size that takes about 10 minutes, from a one-second trial of the sources together.
+3. openxor creates or unlocks the user's own vault, and creates a vault for the contact locked with a new pickup code.
+4. openxor generates two pads and writes them, chunk by chunk, to both vaults, showing progress and speed. Nothing is written to the computer's own disk.
+5. openxor reads both vaults back and checks that the pads are identical, then copies the program onto the contact's drive.
+6. openxor shows the pickup code once.
+
+If anything fails, including a health test, openxor stops. It removes every vault file it created in that run: the contact's, and the user's own if that run created it. A vault of the user's that was there before keeps the contacts it had and is cut back to its old size. openxor says which files were removed and which were left as they were.
 
 ### 8.2 Delivering the contact's vault
 
@@ -245,10 +326,11 @@ Any way of sending a pad over a network protects it with something smaller than 
 
 ### 8.4 Sending
 
-1. openxor computes the padded plaintext and `B`.
-2. In the vault, it advances the next send offset past `o + 32 + B` and writes the updated table (section 6.3). If openxor stops after this step, those bytes are lost, never reused.
-3. It reads the pad bytes, computes the ciphertext and tag, and erases the pad bytes from the vault (section 9).
-4. It outputs the message.
+1. With `--out FILE`, openxor refuses a file that already exists, or can't be created, before any pad bytes are used.
+2. openxor computes the padded plaintext and `B`.
+3. In the vault, it advances the next send offset past `o + 32 + B` and writes the updated table (section 6.3). If openxor stops after this step, those bytes are lost, never reused.
+4. It reads the pad bytes, computes the ciphertext and tag, and erases the pad bytes from the vault (section 9).
+5. It outputs the message.
 
 ### 8.5 Receiving
 
@@ -290,16 +372,20 @@ Without the vault key nothing in the vault can be decrypted. `--practice` perfor
 
 ## 10. Scrambling files for storage
 
-`openxor scramble` turns a file, a folder or a typed secret into **shards**; `openxor unscramble` rebuilds it from enough of them. A folder is packed into a single archive first.
+`openxor scramble` turns a file, a folder or a typed secret into **shards**; `openxor unscramble` rebuilds it from enough of them. A folder is packed into a single tar archive first. Links and anything else that isn't an ordinary file or folder are left out, and scramble says so. With no file or folder named, scramble asks for a secret at the terminal, twice, without showing it. Neither command needs a vault, and both are on the first screen of the interactive menu.
 
-- **By default** it makes two shards and both are required: one is fresh random bytes the same length as the file, the other is the file XOR those bytes. Either alone is uniformly random.
+- **By default** it makes two shards and both are required. Each shard on its own is uniformly random.
 - **`--shards n --required k`** makes `n` shards, any `k` of which rebuild the file (k-of-n threshold sharing, section 4.3). For example, `--shards 3 --required 2` gives a spare so that losing one place is not fatal, and `--shards 5 --required 3` gives five people one shard each.
 
-Each shard holds: a format version, a random 16-byte set ID, `k`, `n`, the shard's index, the rounded length, and the shard bytes. Shards from different sets are refused. Before finishing, `scramble` rebuilds the file from every combination of `k` shards in memory and compares it with the original.
+Each shard file holds a readable header (the magic `OXS1`, a format version, a random 16-byte set ID, `k`, `n`, the shard's number and the rounded length), then the shard bytes, then a SHA-256 checksum of everything before it, which catches accidental damage. The original name and kind are not in the header. What is shared is a block holding the kind (file, folder archive or typed text), the original name, the exact length, the content and a SHA-256 fingerprint of all of these. It is padded with zero bytes to a length rounded up with Padmé (Nikitin et al. 2019), then to a multiple of 16, and to at least 4096 bytes. So a shard's size shows only roughly how big the file is, and every secret shorter than about 4 KB gives shards of the same size. Shard files are named like `taxes.pdf.shard-1-of-3.oxs`, with a very long name shortened to fit, and can be renamed freely.
+
+Shards from different sets are refused. `unscramble` checks the fingerprint, so it knows whether the shards it was given fit together; given spare shards, it rebuilds without any that don't fit and names them. Before finishing, `scramble` checks that every combination of `k` shards rebuilds the file. When there are at most 1,000 combinations, it rebuilds the file in memory from each one and compares it with the original. When there are more, it rebuilds from shards 1 to `k`, compares that with the original, and checks that each of the other shards lies on the same polynomials. Then all `n` shards lie on one set of polynomials whose value at 0 is the file, so every combination of `k` shards rebuilds it. It then reads each saved shard back to check it. `scramble` never overwrites a file and never deletes the original. `unscramble` never overwrites anything, and restores a folder only after checking that no entry is a link or device or would reach outside the folder.
+
+**Randomness.** The random coefficients come from the operating system's generator, through the full-entropy health tests (section 5.3); if a test fails, `scramble` saves no shards. Until shards are made from hardware randomness, `scramble` says they are not yet P = NP-proof, as with pads made from the standard randomness alone (section 5.6).
 
 Making a new version of a file always uses fresh randomness. Reusing a sharing polynomial for two versions would reveal how they differ.
 
-Detecting a deliberately altered shard without computational assumptions is harder than detecting accidental damage; see Open question 1.
+Detecting a deliberately altered shard without computational assumptions is harder than detecting accidental damage; see Open question 1. Until then, the fingerprint inside the shared block catches changes made by someone who doesn't know what was scrambled, but that check is computational.
 
 **No single-file password mode.** openxor does not offer a password-only way to protect a file in one output. A password holds a few dozen bytes of secret; a file holds far more. Information-theoretic secrecy requires a key at least as long as the data (Shannon 1949), so any single-file password scheme is computational and falls to a fast P = NP method. Existing tools do that kind of encryption well; openxor leaves it to them.
 
@@ -313,9 +399,9 @@ Detecting a deliberately altered shard without computational assumptions is hard
 | Message length | content size | rounding | partly: rounded length is visible |
 | Vault at rest | a stolen or copied drive | Argon2id and AES-256-GCM | **no** |
 | Pickup code in transit | an intercepted drive | Argon2id and AES-256-GCM | **no** |
-| Pad randomness | predictable pads | hardware source XOR OS generator | yes, if the hardware source is truly random |
+| Pad randomness | predictable pads | hardware noise (timing jitter, processor noise instruction, USB generator), Toeplitz extraction, XOR with OS generator | yes, if at least one hardware source has the min-entropy openxor credits it with |
 | Downloads | tampered binaries | signatures | **no**; rebuilding from source does not depend on them |
-| Shards | stored files | threshold secret sharing | **yes** |
+| Shards | stored files | threshold secret sharing | **not yet**: shards are made from the OS generator alone (section 10); yes once they use hardware randomness |
 
 In short: what crosses the network stays unreadable forever; what sits on a drive is protected by physical custody first and ordinary encryption second.
 
@@ -332,12 +418,14 @@ In short: what crosses the network stays unreadable forever; what sits on a driv
 
 ## 13. Build and release integrity
 
-- Releases are built by GitHub Actions from a tagged commit, with a pinned Go toolchain, `CGO_ENABLED=0`, `-trimpath` and an empty build ID, so anyone can rebuild them and get byte-identical files.
-- Each release carries `SHA256SUMS` and a signed build-provenance attestation per file, verifiable with `gh attestation verify`.
+- Releases are built by GitHub Actions from a tagged commit on `main` whose tests passed. Each is built separately on Linux, macOS and Windows machines with the exact Go toolchain named in `go.mod`, `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false` and `-ldflags "-s -w -buildid="`. A release is made only if every machine produced byte-for-byte identical files, and anyone can rebuild it with `scripts/release.sh` and compare fingerprints.
+- Each release carries `SHA256SUMS`, `release.json` and a signed build-provenance attestation per file, verifiable with `gh attestation verify`. The workflow only makes a draft; a person publishes it.
 - The Go module path is `openxor.com`. Go's checksum database records every published version.
-- The website shows file fingerprints written by the release workflow itself, and can check them against GitHub's own record.
+- The website shows the file fingerprints from the release's `release.json`, which `scripts/build_site.py --release` builds into the page, and can check them against the fingerprints GitHub itself records for each uploaded file.
 
 Signatures and the checksum database are computational. Rebuilding from source and comparing fingerprints is not.
+
+The check that a tag is on `main` and tested runs inside the workflow, so it catches mistakes; who may create release tags is a repository setting.
 
 ## 14. Limits
 
@@ -352,11 +440,12 @@ Signatures and the checksum database are computational. Rebuilding from source a
 ## Open questions
 
 1. **Robust shards.** How should `unscramble` detect a deliberately altered shard without computational assumptions? Candidates: robust secret sharing schemes with an honest majority of shards, or a one-time MAC whose key is itself shared.
-2. **Hardware randomness on Apple silicon.** Is there a supported way for programs to read raw hardware entropy on Apple silicon Macs? If not, should openxor require an external USB generator there for P = NP-proof pads?
+2. **Hardware randomness on Apple silicon.** *Answered in Draft 0.3:* Apple silicon Macs don't offer programs a hardware random number instruction, so openxor uses timing jitter there, which needs no extra hardware. A USB generator can be added with `--rng`.
 3. **Per-chunk keys.** Encrypting each pad chunk under its own key, and destroying that key once the chunk is used up, would make erasure depend on overwriting 32 bytes rather than 64 KiB. Is the extra bookkeeping worth it?
 4. **Offset privacy.** The offset reveals roughly how much has been sent. Starting each pad at a random offset hides the absolute count; hiding the differences between messages needs more. Is that worth the complexity?
 5. **Argon2id parameters.** *Decided in Draft 0.1.1:* fixed settings for every vault, a `selftest` warning on slow computers, and an optional `--harder` setting (section 6.4).
-6. **Test vectors.** *Published in appendix A (Draft 0.2)* for the one-time MAC and the message format. Vectors for the shard format will follow with `scramble`.
+6. **Test vectors.** *Published in appendix A (Draft 0.2)* for the one-time MAC and the message format. Vectors for the shard format are still to come.
+7. **Credited rate for timing jitter.** Is 1/2 bit per sample conservative enough on every processor family? A full SP 800-90B assessment for each family (a million samples, every estimator, restart tests) would tell, and might justify more.
 
 ## Appendix A. Test vectors
 
@@ -509,9 +598,15 @@ message           SHA-256 21852739bc8fc60e5af2eea6a0e9ba5a78a445358b78a3798b4867
 - M. S. Turan et al. NIST SP 800-90B: Recommendation for the entropy sources used for random bit generation, 2018.
 - K. Nikitin et al. Reducing metadata leakage from encrypted files and communication with PURBs. *Proceedings on Privacy Enhancing Technologies*, 2019.
 - Electronic Frontier Foundation. Long word list for passphrases, 2016.
+- S. Müller. CPU Time Jitter Based Non-Physical True Random Number Generator (jitterentropy).
+- H. Krawczyk. LFSR-based hashing and authentication. *CRYPTO*, 1994.
+- R. Impagliazzo, L. A. Levin, M. Luby. Pseudo-random generation from one-way functions. *STOC*, 1989.
+- Intel. Intel Digital Random Number Generator (DRNG) Software Implementation Guide.
+- Arm. Arm Architecture Reference Manual for A-profile architecture (FEAT_RNG: RNDR, RNDRRS).
 
 ## Change log
 
+- **Draft 0.3 · 29 November 2026.** Section 5 rewritten: hardware randomness is implemented, with timing jitter on every computer, `RDSEED` and `RNDRRS` where the system reports them, and an optional USB generator; each source's credited min-entropy; health test cutoffs for any rate, and start-up estimates; Toeplitz extraction sized by the leftover hash lemma; mixing; and what a user has to trust (open question 2 answered, open question 7 added). Sections 4.3 and 10: `scramble` and `unscramble` are implemented, with the shard format, how `scramble` checks every combination of shards, and that shards are not yet P = NP-proof while they come from the operating system's generator. Section 6.6: the vault lock. Section 7.3: long pasted lines. Section 8.1: what `generate` shows, and what it removes or restores when it fails. Section 8.4: `--out` is checked before any pad is used. Section 11: the pad randomness and shards rows. Section 13: the release workflow as built.
 - **Draft 0.2 · 29 November 2026.** Appendix A: test vectors for the one-time MAC and the message format (open question 6). Section 5: the health tests' assumptions and cutoffs, and that `openxor generate` already runs them on the operating system's generator. Section 6.4: `openxor selftest` marks a slow unlock as a failed check rather than a warning. Section 6.5: the pickup code example has four words, as real codes do. Section 7.1: the type byte values and the byte order of the content length. Section 8.8: how the emergency wipe chooses the vault, that it checks the vault can be written to before asking for the words, and that a practice run says nothing was deleted. The interactive menu, the emergency wipe, the health tests and `openxor selftest` are implemented.
 - **Draft 0.1.4 · 29 November 2026.** `make` renamed `generate`, which generates a pair of vaults (section 8.1).
 - **Draft 0.1.3 · 29 November 2026.** `split` and `join` merged into `scramble` and `unscramble`, which make shards: two by default, both required, or any number with `--shards` and `--required` (section 10).

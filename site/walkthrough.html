@@ -284,7 +284,7 @@ function makeApi(tk, mode){
           el.innerHTML = "";
           span(el, "  " + r.label.padEnd(narrow ? 13 : 15), "");
           span(el, "█".repeat(filled), "acc"); span(el, "░".repeat(BAR - filled), "dim");
-          span(el, " " + String(Math.round(p * 100)).padStart(3) + "%  " + (p * r.total).toFixed(2) + " / " + r.total.toFixed(2) + " GB" + (p < 1 ? (narrow ? "" : "  " + r.rate + " MB/s") : "  ✓"), p < 1 ? "" : "ok");
+          span(el, " " + String(Math.round(p * 100)).padStart(3) + "%  " + (p * r.total).toFixed(1) + " / " + r.total.toFixed(1) + " " + r.unit + (p < 1 ? (narrow ? "" : "  " + r.rate) : "  ✓"), p < 1 ? "" : "ok");
         });
         placeCursor(els[els.length - 1]); scrollTerm();
         await sleep(60);
@@ -334,7 +334,7 @@ const STEPS = [
   { title: "Generate a pair of vaults",
     who: "Jamie",
     text: "Jamie runs openxor, picks “generate a pair of vaults”, types Sam's name and chooses a password. openxor writes the same random pads to both drives, checks them byte for byte, and copies itself onto Sam's drive. Sam's drive gets a pickup code.",
-    notes: ["Nothing is written to the laptop's own disk.", "openxor keeps the laptop awake while it writes.", "The size is automatic: 1 GB for Jamie's messages to Sam and 1 GB for Sam's messages to Jamie. That's years of messages."],
+    notes: ["Nothing is written to the laptop's own disk.", "openxor keeps the laptop awake while it writes.", "The size is automatic: as much pad as this laptop's hardware randomness makes in about 10 minutes. Here that's 13 MB each way, about 94,000 short messages."],
     run: async a => {
       a.who("Jamie");
       await a.cmd("openxor");
@@ -348,8 +348,12 @@ const STEPS = [
       await a.ask("Contact's name:       > ", "sam");
       await a.ask("Choose a password for your drive: ", "correct-horse-7", { mask: true });
       await a.ask("Type it again:                    ", "correct-horse-7", { mask: true });
-      await a.lines(["", "Pad size (automatic): 1 GB for your messages to sam, 1 GB for sam's messages to you", ["Writing the same random pads to both drives…", "hl"]]);
-      await a.progress([{ label: "jamie's drive", total: 2.00, rate: 31 }, { label: "sam's drive", total: 2.00, rate: 29 }], 4200);
+      await a.lines(["", "Checking this computer's hardware randomness…", ["✓ timing jitter: passed the health tests, about 45 KB of random bytes a second", "ok"],
+        "openxor mixes it with this computer's standard randomness, so the pads are P = NP-proof,",
+        "as long as the hardware noise is as unpredictable as openxor assumes.",
+        "Pad size (automatic): 13 MB each way, about 94,000 short messages. Making both takes about 10 minutes here.",
+        ["Writing the same random pads to both drives…", "hl"]]);
+      await a.progress([{ label: "jamie's drive", total: 26.0, unit: "MB", rate: "45 KB/s" }, { label: "sam's drive", total: 26.0, unit: "MB", rate: "45 KB/s" }], 4200);
       await a.lines([["✓ Both drives match, byte for byte", "ok"], ["✓ openxor for macOS, Windows and Linux copied to sam's drive", "ok"], "",
         "Pickup code for sam's drive:"]);
       await a.line([["    ", ""], ["MAPLE ORBIT RIVER STONE 42", "fp"]]);
