@@ -1,6 +1,6 @@
 # openxor white paper
 
-**Draft 0.1 · 29 November 2026 · Jamieson O'Reilly**
+**Draft 0.1.1 · 29 November 2026 · Jamieson O'Reilly**
 
 > **Status.** This is a design draft for review. openxor is being built to this specification in its [GitHub repository](https://github.com/orlyjamie/openxor). At Draft 0.1, the XOR primitive and the cross-platform test pipeline exist; the rest is in progress. Nothing has been audited, and every format below may change before version 1.0. Changes are listed in the change log at the end. Where the draft makes a choice that is not settled, it says so and lists the question under [Open questions](#open-questions).
 
@@ -162,7 +162,14 @@ Each pad chunk is encrypted with AES-256-GCM under the vault key, with a random 
 
 ### 6.4 The lock
 
-A random 32-byte **vault key** encrypts everything in the vault. The header stores the vault key encrypted (wrapped) under a key derived from the user's password with Argon2id (RFC 9106). Proposed parameters: 256 MiB of memory, 3 passes, 4 lanes, so each password guess takes about a second on a typical laptop. `openxor selftest` measures this and reports it.
+A random 32-byte **vault key** encrypts everything in the vault. The header stores the vault key encrypted (wrapped) under a key derived from the user's password with Argon2id (RFC 9106).
+
+**Settings.** Every vault uses the same fixed settings: 256 MiB of memory, 3 passes and 4 lanes, so each password guess takes about a second on a typical laptop. Because the settings are fixed, a vault made on a fast computer opens on a slower one; this matters because one person usually makes both vaults.
+
+- `openxor selftest` measures how long one unlock takes on the current computer, and warns if it takes longer than 5 seconds or the computer cannot spare the memory.
+- `--harder` uses 1 GiB of memory and 4 passes, for people who accept slower unlocking in exchange for slower guessing. The settings are recorded in the vault header, so every computer that opens the vault uses them; before making a contact with `--harder`, both people should run `openxor selftest --harder`.
+
+At these settings, a thief guessing offline at one guess per second per computer needs about three hours to try the 10,000 most common passwords, and longer than any realistic attack to guess a six-word random password.
 
 **This lock is ordinary, computational encryption.** It protects a lost or stolen drive against guessing today. It does not protect against an attacker who copies the vault and later has a fast P = NP method, because the encrypted pad together with any message sent with it gives such an attacker something to check guesses against. Section 11 states this layer by layer.
 
@@ -340,8 +347,8 @@ Signatures and the checksum database are computational. Rebuilding from source a
 2. **Hardware randomness on Apple silicon.** Is there a supported way for programs to read raw hardware entropy on Apple silicon Macs? If not, should openxor require an external USB generator there for P = NP-proof pads?
 3. **Per-chunk keys.** Encrypting each pad chunk under its own key, and destroying that key once the chunk is used up, would make erasure depend on overwriting 32 bytes rather than 64 KiB. Is the extra bookkeeping worth it?
 4. **Offset privacy.** The offset reveals roughly how much has been sent. Starting each pad at a random offset hides the absolute count; hiding the differences between messages needs more. Is that worth the complexity?
-5. **Argon2id parameters.** Are 256 MiB and 3 passes right for the oldest computers openxor should support?
-6. **Test vectors.** Publish known-answer tests for the MAC, the message format and the share format with Draft 0.2.
+5. **Argon2id parameters.** *Decided in Draft 0.1.1:* fixed settings for every vault, a `selftest` warning on slow computers, and an optional `--harder` setting (section 6.4).
+6. **Test vectors.** Publish known-answer tests for the MAC, the message format and the share format with Draft 0.2. The message vectors will use the text `Hasta la vista, baby`.
 
 ## References
 
@@ -358,4 +365,5 @@ Signatures and the checksum database are computational. Rebuilding from source a
 
 ## Change log
 
+- **Draft 0.1.1 · 29 November 2026.** Argon2id settings decided: fixed for every vault, with a `selftest` warning and an optional `--harder` setting (open question 5). Test message for the vectors chosen.
 - **Draft 0.1 · 29 November 2026.** First draft.
