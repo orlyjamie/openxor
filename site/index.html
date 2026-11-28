@@ -371,7 +371,7 @@ $ diff SHA256SUMS rebuilt/SHA256SUMS && echo "identical to the release"</pre>
   if (rel) {
     const line = $('relLine');
     line.textContent = '';
-    line.append(`openxor ${rel.version} · built ${rel.built} by GitHub Actions from commit ${rel.commit}`);
+    line.append(`openxor ${rel.version} · built by GitHub Actions from commit ${rel.commit}, dated ${rel.built}`);
     if (sample) { const b = document.createElement('span'); b.className = 'badge inv'; b.textContent = 'SAMPLE VALUES · LOCAL PREVIEW'; line.append(b); }
     const ul = $('files');
     for (const f of rel.files) {
