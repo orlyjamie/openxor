@@ -19,7 +19,7 @@ The trade-off is key distribution. Before two parties can communicate, the pad h
 - One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.
 - Pads generated from hardware randomness, verified by `openxor selftest`.
 - Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each drive is password-locked (Argon2id, AES-256).
-- Files kept for yourself: `openxor scramble` turns a file into a scrambled file and a key file, kept in different places. `openxor split` spreads a file across k-of-n pieces for spares or groups.
+- Files kept for yourself: `openxor scramble` turns a file into shards kept in different places: two by default, both required, or any number with `--shards` and `--required`.
 - One static binary for macOS, Windows and Linux. No network code, no accounts, no telemetry.
 - Reproducible builds with signed build provenance.
 - Go packages for use in other programs.
@@ -40,7 +40,7 @@ This is preparation, not a prediction. P = NP may never be proven, and a proof m
 - **Someone far away.** Make both drives yourself and post or courier one in a tamper-evident bag. Send the pickup code separately, for example in a phone call. Nobody has to travel.
 - **Files that must stay private for decades.** Contracts, medical or legal records, source material: anything someone could record today and try to read in ten or twenty years.
 - **A channel prepared in advance.** If public-key encryption ever fails, people who already hold pads can keep communicating.
-- **Files you keep yourself.** Scramble a recovery phrase, a password manager export or a signing key into two files kept in different places with `openxor scramble`, or into several pieces with `openxor split`.
+- **Files you keep yourself.** Scramble a recovery phrase, a password manager export or a signing key into shards kept in different places, with `openxor scramble`.
 
 ## How it works
 
@@ -64,10 +64,9 @@ The website's [how it works](https://openxor.com/how) page shows each step in di
 | `openxor receive` | check, unscramble, then erase those pad bytes |
 | `openxor status` | how much pad is left for each contact |
 | `openxor selftest` | check this machine's randomness, drive and erasing |
-| `openxor scramble` | turn a file into a scrambled file and a key file |
-| `openxor unscramble` | rebuild a file from its scrambled file and key file |
-| `openxor split` | split a file into pieces; any k of them rebuild it |
-| `openxor join` | rebuild a split file from enough of its pieces |
+| `openxor scramble` | turn a file into shards: two by default, both required |
+| `openxor scramble --shards 3 --required 2` | three shards, any two rebuild the file |
+| `openxor unscramble` | rebuild a file from enough of its shards |
 | `openxor forget` | erase a contact's pads for good |
 | `openxor forget --no-preserve` | emergency wipe of everything on a drive, confirmed by typing three random words |
 

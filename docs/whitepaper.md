@@ -1,6 +1,6 @@
 # openxor white paper
 
-**Draft 0.1.2 · 29 November 2026 · Jamieson O'Reilly**
+**Draft 0.1.3 · 29 November 2026 · Jamieson O'Reilly**
 
 > **Status.** This is a design draft for review. openxor is being built to this specification in its [GitHub repository](https://github.com/orlyjamie/openxor). At Draft 0.1, the XOR primitive and the cross-platform test pipeline exist; the rest is in progress. Nothing has been audited, and every format below may change before version 1.0. Changes are listed in the change log at the end. Where the draft makes a choice that is not settled, it says so and lists the question under [Open questions](#open-questions).
 
@@ -15,7 +15,7 @@
 - [7. The message format](#7-the-message-format)
 - [8. Procedures](#8-procedures)
 - [9. Erasing](#9-erasing)
-- [10. Secret sharing for storage](#10-secret-sharing-for-storage)
+- [10. Scrambling files for storage](#10-scrambling-files-for-storage)
 - [11. What survives P = NP, layer by layer](#11-what-survives-p--np-layer-by-layer)
 - [12. Comparison with existing tools](#12-comparison-with-existing-tools)
 - [13. Build and release integrity](#13-build-and-release-integrity)
@@ -103,7 +103,7 @@ tag = (h + s) mod p,  written as 16 bytes little-endian
 
 ### 4.3 Threshold secret sharing
 
-For storage, openxor splits a file into `n` shares so that any `k` rebuild it and any `k − 1` reveal nothing about it (Shamir 1979). Each byte is shared independently with a random polynomial of degree `k − 1` over GF(2^8), so `n` is at most 255. The 2-of-2 case is equivalent to XOR with a random file of the same length. Section 10 describes the share format.
+For storage, openxor scrambles a file into `n` shards so that any `k` rebuild it and any `k − 1` reveal nothing about it (Shamir 1979). Each byte is shared independently with a random polynomial of degree `k − 1` over GF(2^8), so `n` is at most 255. The 2-of-2 case is equivalent to XOR with a random file of the same length. Section 10 describes the shard format.
 
 ## 5. Randomness
 
@@ -285,17 +285,18 @@ Without the vault key nothing in the vault can be decrypted. `--practice` perfor
 
 **Disk hygiene.** openxor refuses to place a vault in a folder synced by iCloud, Dropbox, OneDrive or Google Drive, marks vault folders to be excluded from Time Machine and search indexing, and never writes plaintext or pad bytes to temporary files.
 
-## 10. Secret sharing for storage
+## 10. Scrambling files for storage
 
-`openxor split` shares a file or typed secret into `n` share files, any `k` of which rebuild it with `openxor join`.
+`openxor scramble` turns a file, a folder or a typed secret into **shards**; `openxor unscramble` rebuilds it from enough of them. A folder is packed into a single archive first.
 
-Each share holds: a format version, a random 16-byte set ID, `k`, `n`, the share's index, the rounded secret length, and the share bytes. Shares from different sets are refused. Before finishing, `split` rebuilds the secret from every combination of `k` shares in memory and compares it with the original.
+- **By default** it makes two shards and both are required: one is fresh random bytes the same length as the file, the other is the file XOR those bytes. Either alone is uniformly random.
+- **`--shards n --required k`** makes `n` shards, any `k` of which rebuild the file (k-of-n threshold sharing, section 4.3). For example, `--shards 3 --required 2` gives a spare so that losing one place is not fatal, and `--shards 5 --required 3` gives five people one shard each.
+
+Each shard holds: a format version, a random 16-byte set ID, `k`, `n`, the shard's index, the rounded length, and the shard bytes. Shards from different sets are refused. Before finishing, `scramble` rebuilds the file from every combination of `k` shards in memory and compares it with the original.
 
 Making a new version of a file always uses fresh randomness. Reusing a sharing polynomial for two versions would reveal how they differ.
 
-Detecting a deliberately altered share without computational assumptions is harder than detecting accidental damage; see Open question 1.
-
-**Scrambling a file for yourself.** `openxor scramble` is the 2-of-2 case under plainer names. It writes a **scrambled file**, the file XOR fresh random bytes of the same length, and a **key file**, those random bytes. The user keeps the two in different places; either alone is uniformly random. `openxor unscramble` takes both and rebuilds the file. Use `split` for more pieces, so that losing one is not fatal, or to divide a file among several people.
+Detecting a deliberately altered shard without computational assumptions is harder than detecting accidental damage; see Open question 1.
 
 **No single-file password mode.** openxor does not offer a password-only way to protect a file in one output. A password holds a few dozen bytes of secret; a file holds far more. Information-theoretic secrecy requires a key at least as long as the data (Shannon 1949), so any single-file password scheme is computational and falls to a fast P = NP method. Existing tools do that kind of encryption well; openxor leaves it to them.
 
@@ -311,7 +312,7 @@ Detecting a deliberately altered share without computational assumptions is hard
 | Pickup code in transit | an intercepted drive | Argon2id and AES-256-GCM | **no** |
 | Pad randomness | predictable pads | hardware source XOR OS generator | yes, if the hardware source is truly random |
 | Downloads | tampered binaries | signatures | **no**; rebuilding from source does not depend on them |
-| Shares | stored secrets | threshold secret sharing | **yes** |
+| Shards | stored files | threshold secret sharing | **yes** |
 
 In short: what crosses the network stays unreadable forever; what sits on a drive is protected by physical custody first and ordinary encryption second.
 
@@ -347,7 +348,7 @@ Signatures and the checksum database are computational. Rebuilding from source a
 
 ## Open questions
 
-1. **Robust shares.** How should `join` detect a deliberately altered share without computational assumptions? Candidates: robust secret sharing schemes with an honest majority of shares, or a one-time MAC whose key is itself shared.
+1. **Robust shards.** How should `unscramble` detect a deliberately altered shard without computational assumptions? Candidates: robust secret sharing schemes with an honest majority of shards, or a one-time MAC whose key is itself shared.
 2. **Hardware randomness on Apple silicon.** Is there a supported way for programs to read raw hardware entropy on Apple silicon Macs? If not, should openxor require an external USB generator there for P = NP-proof pads?
 3. **Per-chunk keys.** Encrypting each pad chunk under its own key, and destroying that key once the chunk is used up, would make erasure depend on overwriting 32 bytes rather than 64 KiB. Is the extra bookkeeping worth it?
 4. **Offset privacy.** The offset reveals roughly how much has been sent. Starting each pad at a random offset hides the absolute count; hiding the differences between messages needs more. Is that worth the complexity?
@@ -369,6 +370,7 @@ Signatures and the checksum database are computational. Rebuilding from source a
 
 ## Change log
 
+- **Draft 0.1.3 · 29 November 2026.** `split` and `join` merged into `scramble` and `unscramble`, which make shards: two by default, both required, or any number with `--shards` and `--required` (section 10).
 - **Draft 0.1.2 · 29 November 2026.** Added `scramble` and `unscramble`, and why there is no single-file password mode (section 10).
 - **Draft 0.1.1 · 29 November 2026.** Argon2id settings decided: fixed for every vault, with a `selftest` warning and an optional `--harder` setting (open question 5). Test message for the vectors chosen.
 - **Draft 0.1 · 29 November 2026.** First draft.
