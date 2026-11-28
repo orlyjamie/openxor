@@ -142,7 +142,10 @@ func TestEncodings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, bad := range []string{"", "hello", "oxr:", "oxr:!!!!", "-----BEGIN OPENXOR MESSAGE-----\nAAAA"} {
+	for _, bad := range []string{
+		"", "hello", "oxr:", "oxr:!!!!", "-----BEGIN OPENXOR MESSAGE-----\nAAAA",
+		"-----BEGIN OPENXOR MESSAGE-----END OPENXOR MESSAGE-----", // markers overlap; found by fuzzing
+	} {
 		if _, err := Parse(bad); err == nil {
 			t.Fatalf("Parse(%q) should fail", bad)
 		}
@@ -210,6 +213,7 @@ func FuzzOpen(f *testing.F) {
 func FuzzParse(f *testing.F) {
 	f.Add("oxr:AQ")
 	f.Add("-----BEGIN OPENXOR MESSAGE-----\nAQ==\n-----END OPENXOR MESSAGE-----")
+	f.Add("-----BEGIN OPENXOR MESSAGE-----END OPENXOR MESSAGE-----")
 	f.Fuzz(func(t *testing.T, text string) {
 		if b, err := Parse(text); err == nil && len(b) == 0 {
 			t.Fatal("Parse returned no bytes and no error")

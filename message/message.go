@@ -345,11 +345,13 @@ func Parse(text string) ([]byte, error) {
 	case strings.HasPrefix(text, LinePrefix):
 		return decodeBase64(base64.RawURLEncoding, text[len(LinePrefix):])
 	case strings.HasPrefix(text, blockBegin):
-		end := strings.Index(text, blockEnd)
+		// Look for the END marker only after BEGIN: the two can share dashes.
+		body := text[len(blockBegin):]
+		end := strings.Index(body, blockEnd)
 		if end < 0 {
 			return nil, ErrFormat
 		}
-		return decodeBase64(base64.StdEncoding, text[len(blockBegin):end])
+		return decodeBase64(base64.StdEncoding, body[:end])
 	}
 	return nil, ErrFormat
 }
