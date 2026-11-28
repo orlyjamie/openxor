@@ -82,6 +82,12 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      - name: No networking code
+        run: |
+          bad="$(go list -deps ./... | grep -E '^(net|net/.*|crypto/tls)$' || true)"
+          if [ -n "$bad" ]; then echo "openxor must not import networking packages:"; echo "$bad"; exit 1; fi
+          echo "ok  no networking packages anywhere in openxor's dependencies"
+
       - name: Build every target
         env:
           CGO_ENABLED: "0"
@@ -90,6 +96,28 @@ jobs:
             GOOS="${target%/*}" GOARCH="${target#*/}" go build -trimpath -o /dev/null ./cmd/openxor
             echo "ok  $target"
           done
+
+  # Feeds random input to the parsers and the MAC for 30 seconds each, checking they never
+  # panic and that the MAC always matches the slow reference implementation.
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Fuzz
+        run: |
+          go test ./mac -run '^$' -fuzz '^FuzzSum$' -fuzztime 30s
+          go test ./message -run '^$' -fuzz '^FuzzOpen$' -fuzztime 30s
+          go test ./message -run '^$' -fuzz '^FuzzParse$' -fuzztime 30s
 
   # `go install openxor.com/...` depends on openxor.com telling Go where the code lives.
   # This checks the live website for every public package, then does a real install of this
@@ -121,8 +149,10 @@ jobs:
         env:
           GOPRIVATE: openxor.com
           TOKEN: ${{ github.token }}
+          # On pull requests github.sha is a temporary merge commit Go can't fetch; install the branch's own commit.
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
           cd "$RUNNER_TEMP"
-          GOBIN="$RUNNER_TEMP/bin" go install "openxor.com/cmd/openxor@${GITHUB_SHA}"
+          GOBIN="$RUNNER_TEMP/bin" go install "openxor.com/cmd/openxor@${COMMIT}"
           "$RUNNER_TEMP/bin/openxor" -version

@@ -122,6 +122,8 @@ gh attestation verify openxor-<version>-<os>-<arch> --repo orlyjamie/openxor
 | Path | Contents |
 |---|---|
 | `cmd/openxor/` | the command-line tool (placeholder for now) |
+| `mac/` | the one-time MAC (white paper section 4.2) |
+| `message/` | the message format and its `oxr:` and block encodings (section 7) |
 | `internal/pad/` | one-time pad primitives (XOR so far) |
 | `.github/workflows/test.yml` | tests on macOS, Windows and Linux, x64 and ARM, on every push |
 | `site/` | the website: `index.html`, `how.html`, `walkthrough.html` |
