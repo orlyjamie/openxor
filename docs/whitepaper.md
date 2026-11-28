@@ -1,8 +1,8 @@
 # openxor white paper
 
-**Draft 0.1.4 · 29 November 2026 · Jamieson O'Reilly**
+**Draft 0.2 · 29 November 2026 · Jamieson O'Reilly**
 
-> **Status.** This is a design draft for review. openxor is being built to this specification in its [GitHub repository](https://github.com/orlyjamie/openxor). At Draft 0.1, the XOR primitive and the cross-platform test pipeline exist; the rest is in progress. Nothing has been audited, and every format below may change before version 1.0. Changes are listed in the change log at the end. Where the draft makes a choice that is not settled, it says so and lists the question under [Open questions](#open-questions).
+> **Status.** This is a design draft for review. openxor is being built to this specification in its [GitHub repository](https://github.com/orlyjamie/openxor). At Draft 0.2, the one-time MAC, the message format, the vault, the health tests and the commands `generate`, `open`, `send`, `receive`, `status`, `forget` and `selftest` exist, along with the interactive menu, the emergency wipe and the test vectors in appendix A. Hardware randomness, `scramble` and `unscramble`, and signed releases are still in progress. Nothing has been audited, and every format below may change before version 1.0. Changes are listed in the change log at the end. Where the draft makes a choice that is not settled, it says so and lists the question under [Open questions](#open-questions).
 
 ## Contents
 
@@ -123,9 +123,9 @@ where `H` comes from a hardware entropy source and `S` from the operating system
 1. an external hardware random number generator on USB, read raw and conditioned by openxor;
 2. the CPU's entropy instruction where the operating system lets programs use it: `RDSEED` on x86, `RNDRRS` on Arm processors that have it.
 
-**Health tests.** Raw hardware output passes the repetition count test and the adaptive proportion test from NIST SP 800-90B before use. If a test fails, `openxor generate` stops.
+**Health tests.** Raw hardware output passes the repetition count test and the adaptive proportion test from NIST SP 800-90B before use. Until hardware sources are supported, `openxor generate` runs the same tests on the operating system's generator. Each byte is one sample. The tests assume full entropy (8 bits per byte) and allow a false alarm with probability at most 2^−64: the repetition count test fails when one byte value comes 9 times in a row, and the adaptive proportion test fails when the first byte of a 512-byte window comes 27 times in it. If a test fails, `openxor generate` stops. The tests catch a source that has broken down; they cannot show that its output is unpredictable.
 
-**When no hardware source is available,** for example on Apple silicon Macs, which as far as we know do not expose a hardware random instruction to programs, openxor will make pads only with an explicit `--standard-randomness` flag. Pads made that way are permanently labelled in the vault and shown as "standard randomness: not P = NP-proof" by `openxor status`. This is an open question (Open question 2).
+**When no hardware source is available,** for example on Apple silicon Macs, which as far as we know do not expose a hardware random instruction to programs, openxor will make pads only with an explicit `--standard-randomness` flag. Pads made that way are permanently labelled in the vault and shown as "standard randomness: not P = NP-proof" by `openxor status`. Until openxor supports hardware sources, it makes every pad from the operating system's generator alone, without the flag, and labels it the same way. This is an open question (Open question 2).
 
 ## 6. Vaults, containers and pads
 
@@ -167,7 +167,7 @@ A random 32-byte **vault key** encrypts everything in the vault. The header stor
 
 **Settings.** Every vault uses the same fixed settings: 256 MiB of memory, 3 passes and 4 lanes, so each password guess takes about a second on a typical laptop. Because the settings are fixed, a vault made on a fast computer opens on a slower one; this matters because one person usually makes both vaults.
 
-- `openxor selftest` measures how long one unlock takes on the current computer, and warns if it takes longer than 5 seconds or the computer cannot spare the memory.
+- `openxor selftest` measures how long one unlock takes on the current computer. It marks that check as failed if the unlock takes longer than 5 seconds, saying that vaults will still open there, only slowly, or if the computer cannot spare the memory, in which case it does not try.
 - `--harder` uses 1 GiB of memory and 4 passes, for people who accept slower unlocking in exchange for slower guessing. The settings are recorded in the vault header, so every computer that opens the vault uses them; before generating a pair of vaults with `--harder`, both people should run `openxor selftest --harder`.
 
 At these settings, a thief guessing offline at one guess per second per computer needs about three hours to try the 10,000 most common passwords, and longer than any realistic attack to guess a six-word random password.
@@ -176,7 +176,7 @@ At these settings, a thief guessing offline at one guess per second per computer
 
 ### 6.5 The pickup code
 
-When one person makes both vaults, the other person is not there to choose a password. Their vault is locked with a **pickup code** instead: four words from the EFF long word list (7,776 words) and a two-digit number, about 58 bits, for example `maple orbit river 42`.
+When one person makes both vaults, the other person is not there to choose a password. Their vault is locked with a **pickup code** instead: four words from the EFF long word list (7,776 words) and a two-digit number, about 58 bits, for example `maple orbit river stone 42`.
 
 On first use, the recipient types the pickup code, chooses their own password, and openxor wraps the vault key under the new password and overwrites the old wrapped key. The pickup code then no longer opens the vault, and the person who made it never knows the new password.
 
@@ -203,7 +203,7 @@ pad[o+32 .. o+32+B)   encryption bytes
 | ciphertext | B | padded plaintext XOR `pad[o+32 .. o+32+B)` |
 | tag | 16 | one-time MAC (section 4.2) of version, flags, offset and ciphertext |
 
-The **padded plaintext** is: a type byte, a 4-byte content length, for files a name length byte and the file name (UTF-8, at most 255 bytes), then the content, then zero bytes up to `B`.
+The **padded plaintext** is: a type byte (`0x01` for text, `0x02` for a file), the content length as 4 bytes little-endian, for files a name length byte and the file name (UTF-8, at most 255 bytes), then the content, then zero bytes up to `B`.
 
 The message does not name its recipient or sender. The recipient's openxor checks the tag against each contact's incoming pad at offset `o`; only the right one verifies. This costs one MAC computation per contact.
 
@@ -271,12 +271,12 @@ Messages may arrive in any order.
 `openxor forget --no-preserve` destroys a vault without its password:
 
 1. It runs only from an interactive terminal, typed in full; it is not in the menu and not in tab completion.
-2. It names the drive or file it will wipe.
+2. It names the drive or file it will wipe: the one given with `--vault FILE`, or, without it, the only vault in the current folder, or one the user picks from those there. Before going on, it checks that the file can be written to, so that a read-only drive is found before the user confirms, even in a practice run.
 3. The user types three random words shown on screen.
 4. A three-second countdown runs; any key cancels.
 5. openxor overwrites both copies of the wrapped vault key and the Argon2id salt with random bytes, syncs, and reads them back to confirm they changed.
 
-Without the vault key nothing in the vault can be decrypted. `--practice` performs every step except the overwrite. A copy of the vault made before the wipe is unaffected, and flash memory may keep an old copy of the header (section 9).
+Without the vault key nothing in the vault can be decrypted. `--practice` performs every step except the overwrite, and says at the start and at the end that nothing was deleted. A copy of the vault made before the wipe is unaffected, and flash memory may keep an old copy of the header (section 9).
 
 ## 9. Erasing
 
@@ -356,7 +356,7 @@ Signatures and the checksum database are computational. Rebuilding from source a
 3. **Per-chunk keys.** Encrypting each pad chunk under its own key, and destroying that key once the chunk is used up, would make erasure depend on overwriting 32 bytes rather than 64 KiB. Is the extra bookkeeping worth it?
 4. **Offset privacy.** The offset reveals roughly how much has been sent. Starting each pad at a random offset hides the absolute count; hiding the differences between messages needs more. Is that worth the complexity?
 5. **Argon2id parameters.** *Decided in Draft 0.1.1:* fixed settings for every vault, a `selftest` warning on slow computers, and an optional `--harder` setting (section 6.4).
-6. **Test vectors.** Publish known-answer tests for the MAC, the message format and the share format with Draft 0.2. The message vectors will use the text `Hasta la vista, baby`.
+6. **Test vectors.** *Published in appendix A (Draft 0.2)* for the one-time MAC and the message format. Vectors for the shard format will follow with `scramble`.
 
 ## Appendix A. Test vectors
 
@@ -512,6 +512,7 @@ message           SHA-256 21852739bc8fc60e5af2eea6a0e9ba5a78a445358b78a3798b4867
 
 ## Change log
 
+- **Draft 0.2 · 29 November 2026.** Appendix A: test vectors for the one-time MAC and the message format (open question 6). Section 5: the health tests' assumptions and cutoffs, and that `openxor generate` already runs them on the operating system's generator. Section 6.4: `openxor selftest` marks a slow unlock as a failed check rather than a warning. Section 6.5: the pickup code example has four words, as real codes do. Section 7.1: the type byte values and the byte order of the content length. Section 8.8: how the emergency wipe chooses the vault, that it checks the vault can be written to before asking for the words, and that a practice run says nothing was deleted. The interactive menu, the emergency wipe, the health tests and `openxor selftest` are implemented.
 - **Draft 0.1.4 · 29 November 2026.** `make` renamed `generate`, which generates a pair of vaults (section 8.1).
 - **Draft 0.1.3 · 29 November 2026.** `split` and `join` merged into `scramble` and `unscramble`, which make shards: two by default, both required, or any number with `--shards` and `--required` (section 10).
 - **Draft 0.1.2 · 29 November 2026.** Added `scramble` and `unscramble`, and why there is no single-file password mode (section 10).

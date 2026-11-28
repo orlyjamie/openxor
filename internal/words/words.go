@@ -60,7 +60,7 @@ func Random(n int) (string, error) {
 }
 
 // PickupCode returns four random words and a number from 10 to 99, such as
-// "maple orbit river 42": about 58 bits.
+// "maple orbit river stone 42": about 58 bits.
 func PickupCode() (string, error) {
 	w, err := Random(4)
 	if err != nil {

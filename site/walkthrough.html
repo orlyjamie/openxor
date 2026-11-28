@@ -352,7 +352,7 @@ const STEPS = [
       await a.progress([{ label: "jamie's drive", total: 2.00, rate: 31 }, { label: "sam's drive", total: 2.00, rate: 29 }], 4200);
       await a.lines([["✓ Both drives match, byte for byte", "ok"], ["✓ openxor for macOS, Windows and Linux copied to sam's drive", "ok"], "",
         "Pickup code for sam's drive:"]);
-      await a.line([["    ", ""], ["MAPLE ORBIT RIVER 42", "fp"]]);
+      await a.line([["    ", ""], ["MAPLE ORBIT RIVER STONE 42", "fp"]]);
       await a.line("Tell Sam this code in person. Don't write it on the drive.", "dim");
       await a.sleep(1400);
       await a.line("Ejecting both drives… done", "dim"); a.usb("J", false); a.usb("S", false);
@@ -371,7 +371,7 @@ const STEPS = [
       await a.sleep(500);
       await a.line("             hands over the drive", "dim");
       await a.sleep(700);
-      await a.line([["             says out loud:  ", "dim"], ["MAPLE ORBIT RIVER 42", "fp"]]);
+      await a.line([["             says out loud:  ", "dim"], ["MAPLE ORBIT RIVER STONE 42", "fp"]]);
       await a.sleep(1200);
       a.banner("That's the whole meeting"); await a.sleep(2200); a.banner(null);
     }},
@@ -387,7 +387,7 @@ const STEPS = [
       await a.cmd(".\\openxor.exe", "PS E:\\> ");
       await a.lines([["openxor 0.1.0 · one-time pad messaging", "hl"], ["⚠ Experimental software. Read the README before relying on it.", "warn"], "",
         "This drive is new. It was made by jamie."]);
-      await a.ask("Pickup code: > ", "maple orbit river 42");
+      await a.ask("Pickup code: > ", "maple orbit river stone 42");
       await a.line("✓ Code accepted", "ok");
       await a.ask("Choose your own password: ", "lighthouse-ferry-22", { mask: true });
       await a.ask("Type it again:            ", "lighthouse-ferry-22", { mask: true });
