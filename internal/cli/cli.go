@@ -38,6 +38,8 @@ Usage:
   openxor status --vault FILE
   openxor forget --vault FILE [--yes] NAME
   openxor forget --no-preserve [--vault FILE] [--practice]
+  openxor scramble [FILE or FOLDER] [--shards N --required K] [--out DIR]
+  openxor unscramble SHARD... [--out DIR]
   openxor selftest [--harder]
   openxor version
 
@@ -51,6 +53,10 @@ Never put a password on the command line.
 forget --no-preserve is the emergency wipe. It destroys a whole vault without
 its password, once you have typed three words shown on screen. Add --practice
 to go through every step without deleting anything.
+
+scramble turns a file, a folder or a typed secret into shards to keep in
+different places, and unscramble rebuilds it from enough of them. Neither
+needs a vault.
 
 openxor is experimental and has not been independently audited.
 More: https://openxor.com
@@ -80,6 +86,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cmdStatus(args[1:], stdin, stdout, stderr)
 	case "forget":
 		err = cmdForget(args[1:], stdin, stdout, stderr)
+	case "scramble":
+		err = cmdScramble(args[1:], stdin, stdout, stderr)
+	case "unscramble":
+		err = cmdUnscramble(args[1:], stdin, stdout, stderr)
 	case "selftest":
 		err = cmdSelftest(args[1:], stdin, stdout, stderr)
 	case "version", "-version", "--version":

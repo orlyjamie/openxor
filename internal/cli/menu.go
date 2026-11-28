@@ -67,7 +67,8 @@ func vaultsHere() ([]string, error) {
 }
 
 // pickVault asks which vault to use, from the ones in the current folder or
-// a typed path, and unlocks it. It can also generate a new pair of vaults.
+// a typed path, and unlocks it. It can also generate a new pair of vaults, and
+// scramble or unscramble, which need no vault.
 func (m *menu) pickVault() error {
 	for {
 		found, err := vaultsHere()
@@ -82,6 +83,8 @@ func (m *menu) pickVault() error {
 		options := append(slices.Clone(found),
 			"generate a new pair of vaults: one for you, one for a contact (start here if you're new)",
 			"a vault in another folder",
+			"scramble a file or folder into shards (no vault needed)",
+			"unscramble: rebuild a file from its shards",
 			"quit",
 		)
 		i, err := choose(m.c, m.stderr, title, options)
@@ -107,7 +110,20 @@ func (m *menu) pickVault() error {
 			if path = cleanPath(typed); path == "" {
 				continue
 			}
-		case 2:
+		case 2, 3:
+			if i-len(found) == 2 {
+				err = m.scramble()
+			} else {
+				err = m.unscramble()
+			}
+			if errors.Is(err, errQuit) {
+				return err
+			}
+			if err != nil && !errors.Is(err, errBack) {
+				report(err, m.stderr)
+			}
+			continue
+		case 4:
 			return errQuit
 		default:
 			path = found[i]
@@ -488,6 +504,11 @@ func cleanPath(s string) string {
 		}
 		s = b.String()
 	}
+	return expandHome(s)
+}
+
+// expandHome expands ~ at the start of a path to the home folder.
+func expandHome(s string) string {
 	if s == "~" || strings.HasPrefix(s, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
 			s = filepath.Join(home, s[1:])
