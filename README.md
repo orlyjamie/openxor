@@ -85,6 +85,16 @@ The password lock on each drive is ordinary encryption (Argon2id, AES-256). It s
 - USB sticks, SSDs and SD cards can keep stray old copies of erased bytes. Destroy old drives physically.
 - Malware on your computer beats any cipher. Use a machine you trust.
 
+## Install (after the first release)
+
+With Go installed:
+
+```
+go install openxor.com/cmd/openxor@latest
+```
+
+Prebuilt binaries for macOS, Windows and Linux, with fingerprints and signed build records, will be on the [download page](https://openxor.com/#download).
+
 ## Verifying downloads (planned)
 
 GitHub Actions will build each release from a tagged commit, and each release will include:
@@ -114,6 +124,8 @@ gh attestation verify openxor-<version>-<os>-<arch> --repo orlyjamie/openxor
 ## Development
 
 Tests run on GitHub Actions on six machines: macOS (Apple silicon and Intel), Windows (x64 and ARM) and Linux (x64 and ARM), plus a cross-build of every release target. Nothing needs to run on your own machine.
+
+The Go module path is `openxor.com`. The website tells Go where the code lives: `scripts/build_site.py` adds a `go-import` line to the home page and writes a small page for every public Go package, and CI checks both the live pages and a real `go install` on every push.
 
 The website has no build dependencies. To publish it:
 

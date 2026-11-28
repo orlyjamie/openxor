@@ -90,3 +90,39 @@ jobs:
             GOOS="${target%/*}" GOARCH="${target#*/}" go build -trimpath -o /dev/null ./cmd/openxor
             echo "ok  $target"
           done
+
+  # `go install openxor.com/...` depends on openxor.com telling Go where the code lives.
+  # This checks the live website for every public package, then does a real install of this
+  # exact commit through openxor.com. While the repo is private, Go fetches it directly from
+  # GitHub using this workflow's read-only token instead of Google's public proxy.
+  go-install:
+    name: go install openxor.com
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: openxor.com serves the go-import line for every public package
+        run: |
+          want='<meta name="go-import" content="openxor.com git https://github.com/orlyjamie/openxor">'
+          for pkg in openxor.com $(go list ./... | grep -v /internal/); do
+            url="https://${pkg}?go-get=1"
+            if curl -fsSL "$url" | grep -qF "$want"; then echo "ok    $url"; else echo "FAIL  $url"; exit 1; fi
+          done
+
+      - name: go install openxor.com/cmd/openxor at this commit
+        env:
+          GOPRIVATE: openxor.com
+          TOKEN: ${{ github.token }}
+        run: |
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          cd "$RUNNER_TEMP"
+          GOBIN="$RUNNER_TEMP/bin" go install "openxor.com/cmd/openxor@${GITHUB_SHA}"
+          "$RUNNER_TEMP/bin/openxor" -version

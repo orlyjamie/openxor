@@ -1,3 +1,3 @@
-module github.com/orlyjamie/openxor
+module openxor.com
 
 go 1.25
