@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/iotest"
 
@@ -472,6 +473,55 @@ func TestMakePairFails(t *testing.T) {
 	}
 	if got, err := receive(alex, "jamie", send(t, a, "alex", "I'll be back")); err != nil || got != "I'll be back" {
 		t.Fatalf("Alex: %q, %v", got, err)
+	}
+}
+
+// A MakePair that fails while recording the contact, here because one vault
+// has no room left in its table for another long name, records it in neither
+// vault, not even in Sam's, which is saved first, and gives back the space the
+// new pads took.
+func TestMakePairTableFull(t *testing.T) {
+	long := strings.Repeat("x", 4000)
+	for _, fullVault := range []string{"jamie", "sam"} {
+		p := newPair(t, 16, 16)
+		size := func(v *Vault) int64 {
+			t.Helper()
+			st, err := v.f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return st.Size()
+		}
+		var sizeA, sizeB int64
+		var contactsA, contactsB int
+		var err error
+		for i := 0; err == nil && i < 100; i++ {
+			nameOnA, nameOnB := fmt.Sprintf("a%d", i), fmt.Sprintf("b%d", i)
+			if fullVault == "jamie" {
+				nameOnA = long + nameOnA
+			} else {
+				nameOnB = long + nameOnB
+			}
+			sizeA, sizeB = size(p.a), size(p.b)
+			contactsA, contactsB = len(p.a.Contacts()), len(p.b.Contacts())
+			err = MakePair(p.a, p.b, nameOnA, nameOnB, 16, 16, rand.Reader, 0)
+		}
+		if !errors.Is(err, ErrTableFull) {
+			t.Fatalf("%s's table full: got %v, want ErrTableFull", fullVault, err)
+		}
+		if a, b := size(p.a), size(p.b); a != sizeA || b != sizeB {
+			t.Errorf("%s's table full: file sizes %d and %d, want %d and %d", fullVault, a, b, sizeA, sizeB)
+		}
+		if a, b := len(p.a.Contacts()), len(p.b.Contacts()); a != contactsA || b != contactsB {
+			t.Errorf("%s's table full: %d and %d contacts, want %d and %d", fullVault, a, b, contactsA, contactsB)
+		}
+
+		// Opened again, both vaults still have only the contacts made before.
+		a := reopen(t, p.a, p.pathA, jamiePassword)
+		b := reopen(t, p.b, p.pathB, pickupCode)
+		if na, nb := len(a.Contacts()), len(b.Contacts()); na != contactsA || nb != contactsB {
+			t.Errorf("%s's table full: after reopening, %d and %d contacts, want %d and %d", fullVault, na, nb, contactsA, contactsB)
+		}
 	}
 }
 
