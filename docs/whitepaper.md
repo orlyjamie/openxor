@@ -1,6 +1,6 @@
 # openxor white paper
 
-**Draft 0.1.1 · 29 November 2026 · Jamieson O'Reilly**
+**Draft 0.1.2 · 29 November 2026 · Jamieson O'Reilly**
 
 > **Status.** This is a design draft for review. openxor is being built to this specification in its [GitHub repository](https://github.com/orlyjamie/openxor). At Draft 0.1, the XOR primitive and the cross-platform test pipeline exist; the rest is in progress. Nothing has been audited, and every format below may change before version 1.0. Changes are listed in the change log at the end. Where the draft makes a choice that is not settled, it says so and lists the question under [Open questions](#open-questions).
 
@@ -295,6 +295,10 @@ Making a new version of a file always uses fresh randomness. Reusing a sharing p
 
 Detecting a deliberately altered share without computational assumptions is harder than detecting accidental damage; see Open question 1.
 
+**Scrambling a file for yourself.** `openxor scramble` is the 2-of-2 case under plainer names. It writes a **scrambled file**, the file XOR fresh random bytes of the same length, and a **key file**, those random bytes. The user keeps the two in different places; either alone is uniformly random. `openxor unscramble` takes both and rebuilds the file. Use `split` for more pieces, so that losing one is not fatal, or to divide a file among several people.
+
+**No single-file password mode.** openxor does not offer a password-only way to protect a file in one output. A password holds a few dozen bytes of secret; a file holds far more. Information-theoretic secrecy requires a key at least as long as the data (Shannon 1949), so any single-file password scheme is computational and falls to a fast P = NP method. Existing tools do that kind of encryption well; openxor leaves it to them.
+
 ## 11. What survives P = NP, layer by layer
 
 | Layer | Protects | Mechanism | Holds against a fast P = NP method? |
@@ -365,5 +369,6 @@ Signatures and the checksum database are computational. Rebuilding from source a
 
 ## Change log
 
+- **Draft 0.1.2 · 29 November 2026.** Added `scramble` and `unscramble`, and why there is no single-file password mode (section 10).
 - **Draft 0.1.1 · 29 November 2026.** Argon2id settings decided: fixed for every vault, with a `selftest` warning and an optional `--harder` setting (open question 5). Test message for the vectors chosen.
 - **Draft 0.1 · 29 November 2026.** First draft.

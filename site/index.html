@@ -164,7 +164,7 @@
       <li><span>—</span><span>One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.</span></li>
       <li><span>—</span><span>Pads generated from hardware randomness, verified by <code>openxor selftest</code>.</span></li>
       <li><span>—</span><span>Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each drive is password-locked (Argon2id, AES-256).</span></li>
-      <li><span>—</span><span>Threshold secret sharing (k-of-n) for files and secrets: <code>openxor split</code> and <code>openxor join</code>.</span></li>
+      <li><span>—</span><span>Files kept for yourself: <code>openxor scramble</code> turns a file into a scrambled file and a key file, kept in different places. <code>openxor split</code> spreads a file across k-of-n pieces for spares or groups.</span></li>
       <li><span>—</span><span>One static binary for macOS, Windows and Linux. No network code, no accounts, no telemetry.</span></li>
       <li><span>—</span><span>Reproducible builds with signed build provenance.</span></li>
       <li><span>—</span><span>Go packages for use in other programs.</span></li>
@@ -190,7 +190,7 @@
       <li><span>—</span><span><b>Someone far away.</b> Make both drives yourself and post or courier one in a tamper-evident bag. Send the pickup code separately, for example in a phone call. Nobody has to travel.</span></li>
       <li><span>—</span><span><b>Files that must stay private for decades.</b> Contracts, medical or legal records, source material: anything someone could record today and try to read in ten or twenty years.</span></li>
       <li><span>—</span><span><b>A channel prepared in advance.</b> If public-key encryption ever fails, people who already hold pads can keep communicating. See <a href="#why"><u>why it exists</u></a>.</span></li>
-      <li><span>—</span><span><b>Secrets you keep yourself.</b> Split recovery phrases, password manager exports or signing keys into shares kept in different places, with <code>openxor split</code>.</span></li>
+      <li><span>—</span><span><b>Files you keep yourself.</b> Scramble a recovery phrase, a password manager export or a signing key into two files kept in different places with <code>openxor scramble</code>, or into several pieces with <code>openxor split</code>.</span></li>
     </ul>
   </div>
 </details>
@@ -255,8 +255,10 @@ choose 1–4 › <span class="cursor">█</span></pre>
       <tr><td>openxor receive</td><td>check, unscramble, then wipe those pad bytes</td></tr>
       <tr><td>openxor status</td><td>how much pad is left for each contact</td></tr>
       <tr><td>openxor selftest</td><td>check this machine's randomness, drive and wipe</td></tr>
-      <tr><td>openxor split</td><td>split any file into shares; any K of N rebuild it</td></tr>
-      <tr><td>openxor join</td><td>rebuild a split file from its shares</td></tr>
+      <tr><td>openxor scramble</td><td>turn a file into a scrambled file and a key file</td></tr>
+      <tr><td>openxor unscramble</td><td>rebuild a file from its scrambled file and key file</td></tr>
+      <tr><td>openxor split</td><td>split a file into pieces; any k of them rebuild it</td></tr>
+      <tr><td>openxor join</td><td>rebuild a split file from enough of its pieces</td></tr>
       <tr><td>openxor forget</td><td>wipe a contact's pads for good</td></tr>
     </table>
   </div>
