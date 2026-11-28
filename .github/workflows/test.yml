@@ -1,0 +1,92 @@
+# Runs openxor's tests on real macOS, Windows and Linux machines, Intel/AMD and ARM,
+# on every push and pull request. Nothing runs on a developer's own machine.
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-amd64,   os: ubuntu-24.04 }
+          - { name: linux-arm64,   os: ubuntu-24.04-arm }
+          - { name: windows-amd64, os: windows-2025 }
+          - { name: windows-arm64, os: windows-11-arm }
+          - { name: macos-arm64,   os: macos-15 }
+          - { name: macos-amd64,   os: macos-15-intel }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Platform
+        run: |
+          uname -a || true
+          go version
+          go env GOOS GOARCH
+
+      - name: Formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"; echo "$unformatted"; exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 -v ./...
+
+      - name: Build
+        run: go build -trimpath -o "openxor-test$(go env GOEXE)" ./cmd/openxor
+
+      - name: Smoke test
+        run: ./openxor-test"$(go env GOEXE)" -version
+
+  # Every release target must at least compile, including ones without a test machine above.
+  cross-build:
+    name: cross-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build every target
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for target in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64 linux/amd64 linux/arm64; do
+            GOOS="${target%/*}" GOARCH="${target#*/}" go build -trimpath -o /dev/null ./cmd/openxor
+            echo "ok  $target"
+          done
