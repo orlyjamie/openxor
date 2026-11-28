@@ -3,7 +3,7 @@
   "coefficients": "The coefficients of each vector are the first (k - 1) * L bytes of the test pad, where L is the length of the block: block i of the test pad is SHA-256 of the 16 ASCII bytes \"openxor test pad\" followed by i as 8 little-endian bytes. They are read 65,536 bytes of the block at a time: for a chunk of m bytes, first the m coefficients of x, one for each byte of the chunk, then the m coefficients of x^2, and so on. Every block here is shorter than 65,536 bytes, so coefficient j of byte b is byte (j - 1) * L + b of the coefficients.",
   "vectors": [
     {
-      "name": "typed secret, 2 of 2, made from hardware randomness",
+      "name": "typed secret, 2 of 2, labelled hardware randomness",
       "kind": "text",
       "content": "4861737461206c612076697374612c2062616279",
       "required": 2,
@@ -18,7 +18,7 @@
       ]
     },
     {
-      "name": "typed secret, 3 of 5, made from hardware randomness",
+      "name": "typed secret, 3 of 5, labelled hardware randomness",
       "kind": "text",
       "content": "4861737461206c612076697374612c2062616279",
       "required": 3,
@@ -36,7 +36,7 @@
       ]
     },
     {
-      "name": "file notes.txt, 2 of 2, standard randomness",
+      "name": "file notes.txt, 2 of 2, labelled standard randomness",
       "kind": "file",
       "file_name": "notes.txt",
       "content": "49276c6c206265206261636b2e0a",
@@ -52,7 +52,7 @@
       ]
     },
     {
-      "name": "file notes.txt, 3 of 5, made from hardware randomness",
+      "name": "file notes.txt, 3 of 5, labelled hardware randomness",
       "kind": "file",
       "file_name": "notes.txt",
       "content": "49276c6c206265206261636b2e0a",

@@ -67,10 +67,10 @@ var vectorInputs = []struct {
 	k, n     int
 	hardware bool
 }{
-	{"typed secret, 2 of 2, made from hardware randomness", Secret{Kind: Text, Content: []byte("Hasta la vista, baby")}, 2, 2, true},
-	{"typed secret, 3 of 5, made from hardware randomness", Secret{Kind: Text, Content: []byte("Hasta la vista, baby")}, 3, 5, true},
-	{"file notes.txt, 2 of 2, standard randomness", Secret{Kind: File, Name: "notes.txt", Content: []byte("I'll be back.\n")}, 2, 2, false},
-	{"file notes.txt, 3 of 5, made from hardware randomness", Secret{Kind: File, Name: "notes.txt", Content: []byte("I'll be back.\n")}, 3, 5, true},
+	{"typed secret, 2 of 2, labelled hardware randomness", Secret{Kind: Text, Content: []byte("Hasta la vista, baby")}, 2, 2, true},
+	{"typed secret, 3 of 5, labelled hardware randomness", Secret{Kind: Text, Content: []byte("Hasta la vista, baby")}, 3, 5, true},
+	{"file notes.txt, 2 of 2, labelled standard randomness", Secret{Kind: File, Name: "notes.txt", Content: []byte("I'll be back.\n")}, 2, 2, false},
+	{"file notes.txt, 3 of 5, labelled hardware randomness", Secret{Kind: File, Name: "notes.txt", Content: []byte("I'll be back.\n")}, 3, 5, true},
 }
 
 // generateVectors computes every vector from vectorInputs with Scramble.
