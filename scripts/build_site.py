@@ -164,19 +164,20 @@ def slug(text: str) -> str:
 
 
 def inline(text: str) -> str:
-    """Escape, then render `code`, **bold**, *italic* and [links](url)."""
-    parts = re.split(r"(`[^`]+`)", text)
-    out = []
-    for part in parts:
-        if part.startswith("`") and part.endswith("`") and len(part) > 1:
-            out.append("<code>" + htmllib.escape(part[1:-1], quote=False) + "</code>")
-            continue
-        t = htmllib.escape(part, quote=False)
-        t = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", t)
-        t = re.sub(r"(?<![*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])", r"<em>\1</em>", t)
-        t = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", lambda m: f'<a href="{htmllib.escape(m.group(2))}">{m.group(1)}</a>', t)
-        out.append(t)
-    return "".join(out)
+    """Escape, then render `code`, **bold**, *italic* and [links](url).
+
+    Code is set aside first, so bold text and links can contain code."""
+    codes: list[str] = []
+
+    def keep(m: re.Match) -> str:
+        codes.append("<code>" + htmllib.escape(m.group(1), quote=False) + "</code>")
+        return f"\x00{len(codes) - 1}\x00"
+
+    t = htmllib.escape(re.sub(r"`([^`]+)`", keep, text), quote=False)
+    t = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", t)
+    t = re.sub(r"(?<![*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])", r"<em>\1</em>", t)
+    t = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", lambda m: f'<a href="{htmllib.escape(m.group(2))}">{m.group(1)}</a>', t)
+    return re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], t)
 
 
 def markdown(md: str) -> str:
