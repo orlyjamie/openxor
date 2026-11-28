@@ -1,4 +1,9 @@
-# openxor
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-white.svg">
+    <img src="assets/logo.svg" alt="openxor" width="420">
+  </picture>
+</p>
 
 openxor is an open-source command-line toolkit and Go library for information-theoretically secure cryptography. It implements one-time pad encryption with one-time message authentication for messages and files, and threshold secret sharing for storage. None of these rely on a computational hardness assumption, so their security is unaffected by quantum computers, new cryptanalysis or a proof that P = NP.
 
@@ -137,3 +142,5 @@ wrangler pages deploy dist/site --project-name openxor --branch main
 ## Author and licence
 
 An experimental personal project by Jamieson O'Reilly, released under the [Apache License 2.0](LICENSE).
+
+The openxor logo is set in [Future Earth](https://fontstruct.com/fontstructions/show/477551) by V. Sarela, licensed under [CC BY-ND 3.0](https://creativecommons.org/licenses/by-nd/3.0/). The logo files in `assets/` and `site/favicon.svg` are not covered by the Apache License.

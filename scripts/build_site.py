@@ -87,6 +87,8 @@ def main() -> None:
             assert 'name="go-import"' in html, "could not add the go-import line to index.html"
         (OUT / page).write_text(html, encoding="utf-8")
 
+    shutil.copy(SRC / "favicon.svg", OUT / "favicon.svg")
+
     packages = go_packages()
     for path in packages:
         target = OUT / f"{path}.html"       # Cloudflare Pages serves /cmd/openxor from cmd/openxor.html
