@@ -199,9 +199,12 @@ func printScrambled(stderr io.Writer, s shard.Secret, k, n int, names []string) 
 	for i := range bases {
 		bases[i] = filepath.Base(names[i])
 	}
-	if k == n {
+	switch {
+	case k == n && n == 2:
+		fmt.Fprintf(stderr, "  4. To rebuild %s, bring both shards together and run:\n", what)
+	case k == n:
 		fmt.Fprintf(stderr, "  4. To rebuild %s, bring all %d shards together and run:\n", what, n)
-	} else {
+	default:
 		fmt.Fprintf(stderr, "  4. To rebuild %s, bring any %d of the shards together and run:\n", what, k)
 	}
 	fmt.Fprintf(stderr, "       openxor unscramble %s\n", strings.Join(bases, " "))

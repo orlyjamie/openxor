@@ -54,6 +54,10 @@ forget --no-preserve is the emergency wipe. It destroys a whole vault without
 its password, once you have typed three words shown on screen. Add --practice
 to go through every step without deleting anything.
 
+scramble turns a file, a folder or a typed secret into shards to keep in
+different places, and unscramble rebuilds it from enough of them. Neither
+needs a vault.
+
 openxor is experimental and has not been independently audited.
 More: https://openxor.com
 `
