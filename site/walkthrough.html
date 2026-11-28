@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>openxor walkthrough</title>
+<script>
+  // Light from 07:00 to 18:59 on the visitor's own clock, dark otherwise. Re-checked every minute.
+  (function () {
+    function apply() { var h = new Date().getHours(); document.documentElement.dataset.mode = h >= 7 && h < 19 ? 'light' : 'dark'; }
+    apply(); setInterval(apply, 60000);
+  })();
+</script>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #000000; --dim: #8a8a8a; --mid: #4d4d4d; --faint: #cfcfcf;
+    --lab: #e3e3e3; --list: #e3e3e3; --list-k: #cfcfcf;
+    --lh: 20px; color-scheme: light;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  }
+  :root[data-mode="dark"] {
+    --bg: #000000; --fg: #f2f2f2; --dim: #7a7a7a; --mid: #b4b4b4; --faint: #333333;
+    --lab: #2b2b2b; --list: #1d1d1d; --list-k: #2e2e2e; color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--fg); font: 15px/var(--lh) var(--mono); -webkit-font-smoothing: antialiased; padding: 0 20px 60px; }
+  a { color: inherit; text-decoration: none; }
+  p { margin: 0 0 var(--lh); }
+  .dim { color: var(--dim); }
+  .badge { background: var(--lab); padding: 0 1ch; margin-left: 1ch; }
+  .badge.inv { background: var(--fg); color: var(--bg); }
+
+  header { margin-top: calc(var(--lh) * 2); }
+  header a:hover { background: var(--fg); color: var(--bg); }
+  #scene { color: var(--dim); min-height: var(--lh); }
+  #scene b { color: var(--fg); font-weight: normal; text-transform: uppercase; }
+
+  .layout { display: grid; grid-template-columns: minmax(0, 92ch) minmax(0, 46ch); gap: 0 4ch; margin-top: var(--lh); align-items: start; }
+
+  /* status line */
+  .hud { display: flex; flex-wrap: wrap; gap: 0 2ch; margin-bottom: var(--lh); }
+  .pill { display: inline-flex; }
+  .pill .k { background: var(--list-k); padding: 0 1ch; }
+  .pill .l { background: var(--lab); padding: 0 1ch; min-width: 9ch; }
+  .pill .l.on { background: var(--fg); color: var(--bg); }
+  .port { display: inline-block; position: relative; width: 5ch; height: var(--lh); background: var(--lab); overflow: hidden; margin-left: 1ch; }
+  .port + .port { margin-left: 1ch; }
+  .stick { position: absolute; inset: 0; background: var(--fg); color: var(--bg); text-align: center; transform: translateX(100%); transition: transform .6s steps(5); }
+  .stick.in { transform: translateX(0); }
+
+  /* terminal frame */
+  fieldset.win { border: 2px solid var(--fg); margin: 0; padding: var(--lh) 2ch; min-width: 0; position: relative; }
+  fieldset.win.ms { border: 4px double var(--fg); padding: calc(var(--lh) - 2px) calc(2ch - 2px); }
+  legend { margin: 0 auto; padding: 0 1ch; text-transform: uppercase; max-width: 90%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .term { height: calc(var(--lh) * 26); overflow-y: auto; white-space: pre-wrap; word-break: break-word; scrollbar-width: none; }
+  .term::-webkit-scrollbar { display: none; }
+  .ln { min-height: var(--lh); }
+  .prompt { color: var(--dim); }
+  .ok, .acc, .typed { color: var(--fg); }
+  .hl { font-weight: 700; }
+  .ln.warn { width: fit-content; background: var(--fg); color: var(--bg); padding: 0 1ch; }
+  .block { color: var(--mid); }
+  .fp { background: var(--fg); color: var(--bg); padding: 0 1ch; }
+  .cursor { display: inline-block; width: 1ch; height: 1.1em; vertical-align: -0.15em; background: var(--fg); animation: blink 1.06s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .banner { position: absolute; left: 50%; bottom: var(--lh); transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 0 1ch; max-width: calc(100% - 4ch); text-align: center; visibility: hidden; }
+  .banner.show { visibility: visible; }
+
+  /* controls */
+  .controls { display: flex; flex-wrap: wrap; gap: 0 2ch; margin-top: var(--lh); }
+  .controls button { all: unset; cursor: pointer; display: inline-flex; }
+  .controls .k { background: var(--list-k); padding: 0 1ch; }
+  .controls .l { background: var(--lab); padding: 0 1ch; text-transform: uppercase; }
+  .controls button:hover .l, .controls button:focus-visible .l { background: var(--fg); color: var(--bg); }
+
+  /* explanation + step list */
+  .side { position: sticky; top: var(--lh); }
+  .stephead { text-transform: uppercase; }
+  .stephead::before { content: "▾"; display: inline-block; width: 2ch; }
+  .explain { padding-left: 2ch; margin-bottom: calc(var(--lh) * 2); }
+  .explain h2 { font: inherit; font-weight: 700; margin: var(--lh) 0; }
+  .explain ul { margin: 0; padding: 0; list-style: none; color: var(--dim); }
+  .explain li { display: grid; grid-template-columns: 2ch 1fr; }
+  .explain li::before { content: "—"; }
+  .who { background: var(--fg); color: var(--bg); padding: 0 1ch; text-transform: uppercase; }
+  .chapter { text-transform: uppercase; margin-top: var(--lh); }
+  .chapter::before { content: "▾"; display: inline-block; width: 2ch; }
+  .chapter:first-child { margin-top: 0; }
+  .list { background: var(--list); }
+  .step { all: unset; cursor: pointer; display: flex; width: 100%; }
+  .step .n { background: var(--list-k); width: 4ch; text-align: center; flex: none; }
+  .step .t { padding: 0 1ch; }
+  .step.done .n { color: var(--dim); }
+  .step.active .n, .step.active .t, .step:hover .t, .step:focus-visible .t { background: var(--fg); color: var(--bg); }
+
+  footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--lab); padding: 0 20px; display: flex; justify-content: space-between; gap: 2ch; font-size: 14px; }
+  footer span:last-child { color: var(--dim); }
+
+  @media (max-width: 1180px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .side { position: static; margin-top: calc(var(--lh) * 2); }
+  }
+  @media (max-width: 640px) {
+    body { font-size: 13px; padding: 0 16px 60px; }
+    fieldset.win { padding: var(--lh) 1ch; }
+    fieldset.win.ms { padding: calc(var(--lh) - 2px) calc(1ch - 2px); }
+    .term { font-size: 11.5px; line-height: 16px; height: calc(16px * 26); }
+    .term .ln { min-height: 16px; }
+    footer span:last-child { display: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <p><a href="index.html">openxor</a><span class="badge">first-meeting walkthrough</span><span class="badge inv">ILLUSTRATIVE</span></p>
+  <p id="scene"></p>
+</header>
+
+<main class="layout">
+  <section>
+    <div class="hud" aria-label="laptop status">
+      <span class="pill"><span class="k">WI-FI</span><span class="l" id="wifi">on</span></span>
+      <span class="pill"><span class="k">POWER</span><span class="l" id="power">battery</span></span>
+      <span class="pill"><span class="k">USB</span><span class="port"><span class="stick" id="stickJ">J</span></span><span class="port"><span class="stick" id="stickS">S</span></span></span>
+    </div>
+    <fieldset class="win" id="win">
+      <legend id="wtitle">Terminal</legend>
+      <div class="term" id="term" aria-live="polite"></div>
+      <div class="banner" id="banner"></div>
+    </fieldset>
+    <div class="controls">
+      <button id="play"><span class="k">␣</span><span class="l" id="playL">Pause</span></button>
+      <button id="prev"><span class="k">←</span><span class="l">Prev</span></button>
+      <button id="next"><span class="k">→</span><span class="l">Next</span></button>
+      <button id="restart"><span class="k">R</span><span class="l">Restart</span></button>
+      <button id="speed"><span class="k">S</span><span class="l" id="speedL">Speed 1×</span></button>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="stephead" id="counter"></div>
+    <div class="explain">
+      <h2 id="stepTitle"></h2>
+      <p><span class="who" id="who">Jamie</span></p>
+      <p id="stepText"></p>
+      <ul id="stepNotes"></ul>
+    </div>
+    <nav id="steps" aria-label="Walkthrough steps"></nav>
+  </aside>
+</main>
+
+<footer><span>openxor · design concept · names, sizes and output are illustrative</span><span>␣ play/pause · ← → step</span></footer>
+
+<script>
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+const term = $("term"), banner = $("banner");
+const ABORT = Symbol("abort");
+
+let token = 0, current = 0, paused = false, speed = 1, finished = false;
+
+/* ---------- fake data ---------- */
+function fakeB64(seed, len){
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let x = seed >>> 0, s = "";
+  for (let i = 0; i < len; i++){ x = (x * 1664525 + 1013904223) >>> 0; s += A[x >>> 26]; }
+  return s;
+}
+function block(seed, rows, meta){
+  const out = [["-----BEGIN OPENXOR MESSAGE-----","block"],[meta,"dim"]];
+  for (let r = 0; r < rows; r++) out.push([fakeB64(seed + r * 977, 64),"block"]);
+  out.push(["-----END OPENXOR MESSAGE-----","block"]);
+  return out;
+}
+
+/* ---------- UI state helpers ---------- */
+function setStick(id, on){ $(id === "J" ? "stickJ" : "stickS").classList.toggle("in", on); }
+function setWifi(on){ const p = $("wifi"); p.textContent = on ? "on" : "off"; p.className = "l" + (on ? "" : " on"); }
+function setPower(on){ const p = $("power"); p.textContent = on ? "charger" : "battery"; p.className = "l" + (on ? " on" : ""); }
+function setBanner(text){ if (!text){ banner.className = "banner"; return; } banner.textContent = text; banner.className = "banner show"; }
+function setScene(html){ $("scene").innerHTML = html || "&nbsp;"; }
+function setWho(name){ $("who").textContent = name; }
+function setWindow(kind, title){ $("win").className = "win" + (kind === "win" ? " ms" : ""); $("wtitle").textContent = title; }
+function scrollTerm(){ term.scrollTop = term.scrollHeight; }
+function cursorEl(){ let c = term.querySelector(".cursor"); if (!c){ c = document.createElement("span"); c.className = "cursor"; } return c; }
+function placeCursor(parent){ parent.appendChild(cursorEl()); }
+
+function resetUI(){
+  term.innerHTML = ""; setBanner(null); setStick("J", false); setStick("S", false);
+  setWifi(true); setPower(false); setWindow("mac", "Terminal"); setScene(""); setWho("Jamie");
+}
+
+/* ---------- animation API ---------- */
+function makeApi(tk, mode){
+  const check = () => { if (tk !== token) throw ABORT; };
+  const sleep = async ms => {
+    check();
+    if (mode.instant) return;
+    let left = ms / speed;
+    while (left > 0){
+      check();
+      if (paused){ await new Promise(r => setTimeout(r, 80)); continue; }
+      const t = Math.min(left, 40); await new Promise(r => setTimeout(r, t)); left -= t;
+    }
+    check();
+  };
+  const newLine = (cls) => { const d = document.createElement("div"); d.className = "ln " + (cls || ""); term.appendChild(d); return d; };
+  const span = (parent, text, cls) => { const s = document.createElement("span"); if (cls) s.className = cls; s.textContent = text; parent.appendChild(s); return s; };
+  async function typeInto(el, text, mask){
+    if (mode.instant){ el.textContent = mask ? "•".repeat(text.length) : text; return; }
+    for (let i = 0; i < text.length; i++){
+      el.textContent += mask ? "•" : text[i];
+      placeCursor(el.parentNode); scrollTerm();
+      await sleep(mask ? 70 : 34 + (text.charCodeAt(i) % 5) * 7);
+    }
+  }
+  const api = {
+    sleep,
+    clear(){ check(); term.innerHTML = ""; },
+    async line(text = "", cls = ""){
+      check(); const d = newLine(cls);
+      if (Array.isArray(text)) text.forEach(([t, c]) => span(d, t, c)); else d.textContent = text;
+      placeCursor(d); scrollTerm(); await sleep(70); return d;
+    },
+    async lines(arr){
+      for (const l of arr){
+        if (Array.isArray(l) && Array.isArray(l[0])) await api.line(l);      // multi-segment line
+        else await api.line(...(Array.isArray(l) ? l : [l]));                // [text, class] or plain text
+      }
+    },
+    async cmd(text, prompt){
+      check(); const d = newLine(); span(d, prompt || "$ ", "prompt"); const t = span(d, "", "typed");
+      placeCursor(d); await sleep(350); await typeInto(t, text); await sleep(300);
+    },
+    async ask(prompt, answer, opts = {}){
+      check(); const d = newLine(); span(d, prompt, opts.cls || ""); const t = span(d, "", "typed");
+      placeCursor(d); scrollTerm(); await sleep(opts.think || 650);
+      if (answer) await typeInto(t, answer, opts.mask);
+      await sleep(250);
+    },
+    async progress(rows, ms){
+      check();
+      const els = rows.map(() => newLine());
+      const steps = mode.instant ? 1 : Math.max(1, Math.round(ms / 60));
+      for (let k = 1; k <= steps; k++){
+        const f = k / steps;
+        els.forEach((el, i) => {
+          const r = rows[i], p = Math.min(1, f * (i ? 0.985 : 1) + (k === steps ? 1 : 0));
+          const narrow = matchMedia("(max-width: 640px)").matches, BAR = narrow ? 10 : 26;
+          const filled = Math.round(p * BAR);
+          el.innerHTML = "";
+          span(el, "  " + r.label.padEnd(narrow ? 13 : 15), "");
+          span(el, "█".repeat(filled), "acc"); span(el, "░".repeat(BAR - filled), "dim");
+          span(el, " " + String(Math.round(p * 100)).padStart(3) + "%  " + (p * r.total).toFixed(2) + " / " + r.total.toFixed(2) + " GB" + (p < 1 ? (narrow ? "" : "  " + r.rate + " MB/s") : "  ✓"), p < 1 ? "" : "ok");
+        });
+        placeCursor(els[els.length - 1]); scrollTerm();
+        await sleep(60);
+      }
+    },
+    usb(id, on){ check(); setStick(id, on); },
+    wifi(on){ check(); setWifi(on); },
+    power(on){ check(); setPower(on); },
+    banner(text){ check(); setBanner(text); },
+    scene(html){ check(); setScene(html); },
+    who(name){ check(); setWho(name); },
+    win(kind, title){ check(); setWindow(kind, title); }
+  };
+  return api;
+}
+
+/* ---------- the story ---------- */
+const MENU = [
+  ["What would you like to do?", "hl"],
+  "  1) Send a message or file",
+  "  2) Read a message",
+  "  3) Set up a new contact (in person)",
+  "  4) Back up a drive",
+  "  5) Check health (selftest)",
+  "  q) Quit and lock"
+];
+
+const STEPS = [
+  { chapter: "Before the meeting",
+    title: "Download and check openxor",
+    who: "Jamie",
+    text: "A few days before, Jamie downloads openxor and checks it two ways: the file's fingerprint matches the one on the download page, and GitHub confirms the file was built from openxor's public source.",
+    notes: ["Sam doesn't need to install anything.", "Jamie also buys two new USB sticks and charges the laptop.", "The second check needs GitHub's free command-line tool. The first is enough for most people."],
+    run: async a => {
+      a.win("mac", "Terminal — jamie@macbook — ~/Downloads"); a.scene("<b>Jamie's home</b> · a few days before");
+      a.who("Jamie"); a.clear();
+      await a.cmd("shasum -a 256 openxor-0.1.0-darwin-arm64");
+      await a.line("82c685c66f29b6ba84401d8b375fd022ce3fb908fb0eac8ed2b1465d428bf09d  openxor-0.1.0-darwin-arm64");
+      await a.sleep(500);
+      a.banner("✓ Matches the fingerprint on openxor's download page"); await a.sleep(1800); a.banner(null);
+      await a.cmd("gh attestation verify openxor-0.1.0-darwin-arm64 --repo orlyjamie/openxor");
+      await a.lines(["Loaded 1 attestation from GitHub API", "", ["✓ Verification succeeded!", "ok"], "",
+        ["  Build repo:..... orlyjamie/openxor", "dim"],
+        ["  Build workflow:. .github/workflows/release.yml@refs/tags/v0.1.0", "dim"]]);
+      await a.sleep(600);
+      await a.cmd("chmod +x openxor-0.1.0-darwin-arm64 && mv openxor-0.1.0-darwin-arm64 openxor && ./openxor --version");
+      await a.line("openxor 0.1.0 (experimental) · commit 7c41e9a · reproducible build");
+      await a.sleep(1200);
+    }},
+  { chapter: "At the café",
+    title: "Get the laptop ready",
+    who: "Jamie",
+    text: "At the café, Jamie turns off Wi-Fi and Bluetooth and plugs in the charger so the laptop can't fall asleep halfway through.",
+    notes: ["No network is needed at any point.", "A sleeping laptop could save its memory to disk, which is a place secrets shouldn't end up."],
+    run: async a => {
+      a.win("mac", "Terminal — jamie@macbook"); a.scene("<b>Café</b> · Jamie's laptop · Sam sitting opposite");
+      a.who("Jamie"); a.clear();
+      await a.line("# Turning Wi-Fi off…", "dim"); await a.sleep(600); a.wifi(false);
+      await a.line("# Plugging in the charger…", "dim"); await a.sleep(600); a.power(true);
+      await a.sleep(900);
+    }},
+  { title: "Plug in both USB sticks",
+    who: "Jamie",
+    text: "Jamie plugs in two brand-new USB sticks and writes J on one and S on the other with a marker, so nobody mixes them up later.",
+    notes: ["Any drives work: USB sticks, external hard drives, SD cards.", "One port only? The tool can ask you to swap sticks halfway."],
+    run: async a => {
+      a.who("Jamie");
+      await a.sleep(400); a.usb("J", true); await a.line("# Drive J plugged in (SanDisk 16 GB)", "dim");
+      await a.sleep(900); a.usb("S", true); await a.line("# Drive S plugged in (Kingston 16 GB)", "dim");
+      await a.sleep(1000);
+    }},
+  { title: "Start openxor and choose “Set up a new contact”",
+    who: "Jamie",
+    text: "Jamie types openxor. It finds the two empty drives and shows the menu. Jamie picks option 3, then says which drive is Jamie's (J) and which is Sam's (S).",
+    notes: ["No commands to remember: running it on its own opens this menu.", "The experimental warning appears every time, by design."],
+    run: async a => {
+      a.who("Jamie"); a.clear();
+      await a.cmd("openxor");
+      await a.lines([["openxor 0.1.0 · one-time pad messaging", "hl"], ["⚠ Experimental software. Read the README before relying on it.", "warn"], "",
+        "Looking for drives…",
+        "  [1] SanDisk Ultra 16 GB   USB · empty   (labelled J)",
+        "  [2] Kingston DT 16 GB     USB · empty   (labelled S)",
+        ["No openxor contacts found yet.", "dim"], ""]);
+      await a.lines(MENU);
+      await a.ask("> ", "3");
+      await a.lines(["", ["Setting up a new contact. Both people should be here.", "hl"]]);
+      await a.ask("Which drive is YOURS?            [1/2] > ", "1");
+      await a.ask("Which drive is your CONTACT'S?   [2]   > ", "2");
+      await a.sleep(600);
+    }},
+  { title: "Names and how much pad",
+    who: "Jamie",
+    text: "Jamie types both names. openxor suggests a size based on the free space. 1 GB each way is millions of short messages, and Jamie just presses Enter.",
+    notes: ["The pad is the message budget; it only refills in person.", "Bigger sizes take longer to write: the tool shows an estimate."],
+    run: async a => {
+      a.who("Jamie");
+      await a.ask("Your name:            > ", "jamie");
+      await a.ask("Your contact's name:  > ", "sam");
+      await a.lines(["", "How much pad? Both drives have 15.8 GB free.",
+        "  Suggested: 1 GB each way  (~3 minutes · roughly 3 million short messages)",
+        ["  [Enter] accept · or type a size like 4GB or max", "dim"]]);
+      await a.ask("> ", "", { think: 900 });
+      await a.lines(["Randomness: standard (this computer's generator) · no hardware RNG found",
+        ["  Standard packs hold up against everything except a real P = NP break.", "dim"]]);
+      await a.sleep(800);
+    }},
+  { title: "Generate the pads",
+    who: "Both",
+    text: "openxor generates the random pad and writes it straight onto both sticks, one pad for each direction. This is the coffee-break part (sped up here).",
+    notes: ["Nothing is written to the laptop's own disk.", "Afterwards it reads both drives back to confirm they're identical.", "It also copies openxor itself onto stick S, for Mac, Windows and Linux."],
+    run: async a => {
+      a.who("Both");
+      await a.lines(["", ["Writing pads (jamie → sam, sam → jamie) to both drives…", "hl"],
+        ["Nothing is written to this computer's own disk.", "dim"]]);
+      await a.progress([{ label: "Drive 1 (J)", total: 2.00, rate: 31 }, { label: "Drive 2 (S)", total: 2.00, rate: 29 }], 5200);
+      await a.line("Reading both drives back to compare…", "dim"); await a.sleep(900);
+      await a.lines([["✓ Both drives hold identical pads (checked byte for byte)", "ok"],
+        ["✓ openxor for macOS, Windows and Linux copied to drive 2", "ok"]]);
+      await a.sleep(800);
+    }},
+  { title: "Each person sets their own password",
+    who: "Jamie, then Sam",
+    text: "Jamie types a password for stick J. Then the screen asks Jamie to turn the laptop round so Sam can type a password for stick S in private.",
+    notes: ["Each person only knows their own password.", "The password stops a thief who finds the stick today (it isn't P = NP-proof)."],
+    run: async a => {
+      a.who("Jamie");
+      await a.line("");
+      await a.ask("Jamie, choose a password for drive 1 (J): ", "correct-horse-7", { mask: true });
+      await a.ask("Type it again:                            ", "correct-horse-7", { mask: true });
+      await a.line("✓ Drive 1 locked", "ok");
+      await a.sleep(500);
+      a.banner("↻ Turn the laptop to Sam. Jamie looks away."); a.who("Sam");
+      await a.sleep(2000);
+      await a.ask("Sam, choose a password for drive 2 (S):   ", "lighthouse-ferry-22", { mask: true });
+      await a.ask("Type it again:                            ", "lighthouse-ferry-22", { mask: true });
+      await a.line("✓ Drive 2 locked", "ok");
+      a.banner(null); await a.sleep(800);
+    }},
+  { title: "Note the fingerprint",
+    who: "Both",
+    text: "openxor shows four words that identify this pair of pads. Both people jot them down. At home, each will see the same words next to the other person's name, which proves they're holding the right stick.",
+    notes: ["The words aren't secret; they're just for matching.", "If the words ever differ at home, stop and set up again."],
+    run: async a => {
+      a.who("Both");
+      await a.lines(["", ["Fingerprint for jamie ⇄ sam:", "hl"]]);
+      await a.line([["    ", ""], ["TIGER-CANOE-47-ORBIT", "fp"]]);
+      await a.line(["Write it down. You'll each see it next to the other's name at home.", "dim"]);
+      await a.sleep(1800);
+    }},
+  { title: "Send a test message each way",
+    who: "Jamie, then Sam",
+    text: "To prove it works before parting, Jamie sends “hello from the café”. The tool produces a scrambled text block. Sam opens it with stick S and Sam's own password, then replies.",
+    notes: ["The scrambled block is safe to send any way at all: email, chat, print.", "The tamper seal is checked before anything is shown.", "Used pad bytes are wiped on both sticks."],
+    run: async a => {
+      a.who("Jamie");
+      await a.ask("Send a test message now? [Y/n] > ", "y");
+      await a.line("From jamie (drive 1) to sam. Type your message, then press Enter twice:", "dim");
+      await a.ask("> ", "hello from the café");
+      await a.ask("> ", "", { think: 300 });
+      await a.lines(block(4096, 2, "pad 3f9a · offset 4096"));
+      await a.sleep(600);
+      a.banner("↻ Turn the laptop to Sam"); a.who("Sam"); await a.sleep(1500); a.banner(null);
+      await a.ask("Password for drive 2 (S): ", "lighthouse-ferry-22", { mask: true });
+      await a.lines([["✓ From jamie · seal intact · pad bytes erased", "ok"], ["  hello from the café", "hl"], ""]);
+      await a.ask("Reply? [Y/n] > ", "y");
+      await a.ask("> ", "got it, works on my side");
+      await a.ask("> ", "", { think: 300 });
+      await a.lines(block(8192, 1, "pad 71c0 · offset 4096"));
+      a.banner("↻ Back to Jamie"); a.who("Jamie"); await a.sleep(1400); a.banner(null);
+      await a.ask("Password for drive 1 (J): ", "correct-horse-7", { mask: true });
+      await a.lines([["✓ From sam · seal intact · pad bytes erased", "ok"], ["  got it, works on my side", "hl"]]);
+      await a.sleep(1000);
+    }},
+  { title: "Finish and hand over",
+    who: "Jamie",
+    text: "Jamie quits. openxor wipes everything from memory and ejects both sticks. Jamie hands stick S to Sam, and each person takes their own home.",
+    notes: ["Stick S already contains the openxor program, so Sam never downloads anything.", "That's the only time they need to meet until the pad runs low."],
+    run: async a => {
+      a.who("Jamie");
+      await a.line(""); await a.lines(MENU);
+      await a.ask("> ", "q");
+      await a.line("Wiping memory… done", "dim");
+      await a.line("Ejecting drive 1 (J)… done", "dim"); a.usb("J", false); await a.sleep(500);
+      await a.line("Ejecting drive 2 (S)… done", "dim"); a.usb("S", false); await a.sleep(500);
+      await a.line(["✓ Setup complete. Each person keeps their own drive.", "ok"]);
+      a.banner("Jamie hands stick S to Sam"); await a.sleep(2200); a.banner(null);
+    }},
+  { chapter: "Afterwards",
+    title: "Sam at home, on Windows",
+    who: "Sam",
+    text: "Back home, Sam plugs stick S into a Windows PC and runs openxor straight from the stick (double-clicking works too). After the password, Sam sees Jamie listed with the same fingerprint and sends a “home safe” message.",
+    notes: ["Same tool, different operating system; the pack works anywhere.", "Contact names stay hidden until the password is entered.", "The scrambled text is copied to the clipboard, never the decrypted text."],
+    run: async a => {
+      a.win("win", "Windows PowerShell"); a.scene("<b>Sam's home</b> · Windows PC · that evening");
+      a.who("Sam"); a.clear(); a.wifi(true); a.power(false);
+      await a.sleep(500); a.usb("S", true); await a.sleep(700);
+      await a.cmd(".\\openxor.exe", "PS E:\\> ");
+      await a.lines([["openxor 0.1.0 · one-time pad messaging", "hl"], ["⚠ Experimental software. Read the README before relying on it.", "warn"], "",
+        "Found drive E: (openxor · locked)"]);
+      await a.ask("Password for E: ", "lighthouse-ferry-22", { mask: true });
+      await a.lines(["", ["Contacts on E:", "hl"],
+        [[ "  jamie   1.00 GB left · fingerprint ", "" ], [ "TIGER-CANOE-47-ORBIT", "fp" ]], ""]);
+      await a.lines(MENU);
+      await a.ask("> ", "1");
+      await a.line("Send to: jamie (your only contact)", "dim");
+      await a.line("Type your message, then press Enter twice:", "dim");
+      await a.ask("> ", "Home safe. Stick is in the drawer.");
+      await a.ask("> ", "", { think: 300 });
+      await a.lines(block(12288, 1, "pad 71c0 · offset 8192"));
+      await a.lines([["✓ Scrambled message copied to the clipboard and saved to E:\\OUTBOX\\msg-0002.oxr", "ok"],
+        ["  Paste or attach it anywhere; only Jamie's drive can open it.", "dim"],
+        ["  Tip: next time you can run  openxor send --to jamie", "dim"]]);
+      await a.ask("> ", "q");
+      await a.line("Wiping memory… ejecting E:… done", "dim"); a.usb("S", false);
+      await a.sleep(1000);
+    }},
+  { title: "Weeks later: Jamie reads and checks the gauge",
+    who: "Jamie",
+    text: "Weeks later, Jamie plugs in stick J, unlocks it and reads Sam's message by pasting it in. The gauge shows how much pad is left. They'll only meet again when it runs low, a stick is lost, or a year or so has passed.",
+    notes: ["Messages can arrive late or out of order; nothing breaks.", "Pasting the same message twice is refused (replay protection).", "The tool warns at 20% and 5% left."],
+    run: async a => {
+      a.win("mac", "Terminal — jamie@macbook"); a.scene("<b>Jamie's home</b> · three weeks later");
+      a.who("Jamie"); a.clear(); a.wifi(true); a.power(false);
+      await a.sleep(400); a.usb("J", true); await a.sleep(600);
+      await a.cmd("openxor");
+      await a.line("Found drive OPENXOR-J (locked)");
+      await a.ask("Password: ", "correct-horse-7", { mask: true });
+      await a.lines(["", ["Contacts", "hl"],
+        [[ "  sam   0.99 GB left · last message 3 weeks ago · ", "" ], [ "TIGER-CANOE-47-ORBIT", "fp" ]], ""]);
+      await a.lines(MENU);
+      await a.ask("> ", "2");
+      await a.line("Paste the message (or drag a .oxr file here), then press Enter twice:", "dim");
+      await a.ask("> ", "-----BEGIN OPENXOR MESSAGE----- … -----END OPENXOR MESSAGE-----", { think: 500 });
+      await a.lines([["✓ From sam · seal intact · pad bytes erased", "ok"], ["  Home safe. Stick is in the drawer.", "hl"], ""]);
+      await a.ask("Reply to sam? [Y/n] > ", "n");
+      await a.ask("> ", "q");
+      await a.line("Wiping memory… ejecting OPENXOR-J… done", "dim"); a.usb("J", false);
+      await a.sleep(800);
+      a.banner("That's the whole cycle: meet once, then plug in, read, send, quit."); await a.sleep(2600);
+    }}
+];
+
+/* ---------- step list + explanation ---------- */
+const stepButtons = [];
+(function buildList(){
+  const nav = $("steps");
+  let list = null;
+  STEPS.forEach((s, i) => {
+    if (s.chapter){
+      const c = document.createElement("div"); c.className = "chapter"; c.textContent = s.chapter; nav.appendChild(c);
+      list = document.createElement("div"); list.className = "list"; nav.appendChild(list);
+    }
+    const b = document.createElement("button");
+    b.className = "step";
+    b.innerHTML = `<span class="n">${String(i + 1).padStart(2, "0")}</span><span class="t"></span>`;
+    b.querySelector(".t").textContent = s.title;
+    b.addEventListener("click", () => { paused = false; updatePlay(); goTo(i); });
+    list.appendChild(b); stepButtons.push(b);
+  });
+})();
+function renderStep(i){
+  const s = STEPS[i];
+  $("stepTitle").textContent = s.title;
+  $("stepText").textContent = s.text;
+  const ul = $("stepNotes"); ul.innerHTML = "";
+  s.notes.forEach(n => { const li = document.createElement("li"); const t = document.createElement("span"); t.textContent = n; li.appendChild(t); ul.appendChild(li); });
+  $("counter").textContent = `Step ${i + 1} of ${STEPS.length}`;
+  stepButtons.forEach((b, k) => {
+    b.className = "step" + (k < i ? " done" : k === i ? " active" : "");
+    b.querySelector(".n").textContent = k < i ? "✓" : String(k + 1).padStart(2, "0");
+  });
+}
+
+/* ---------- runner ---------- */
+async function goTo(i){
+  i = Math.max(0, Math.min(STEPS.length - 1, i));
+  token++; const tk = token; finished = false;
+  resetUI();
+  const mode = { instant: true };
+  const api = makeApi(tk, mode);
+  try {
+    for (let s = 0; s < i; s++) await STEPS[s].run(api);
+    setBanner(null);
+    mode.instant = false;
+    for (let s = i; s < STEPS.length; s++){
+      current = s; renderStep(s);
+      await STEPS[s].run(api);
+      await api.sleep(1500);
+    }
+    finished = true;
+    stepButtons.forEach(b => { b.className = "step done"; b.querySelector(".n").textContent = "✓"; });
+    $("counter").textContent = "End of walkthrough · press R to watch again";
+    paused = true; updatePlay();
+  } catch (e){ if (e !== ABORT) console.error(e); }
+}
+
+function updatePlay(){ $("playL").textContent = paused ? "Play" : "Pause"; }
+function togglePlay(){ if (finished){ paused = false; updatePlay(); goTo(0); return; } paused = !paused; updatePlay(); }
+function cycleSpeed(){ speed = speed === 1 ? 2 : speed === 2 ? 0.5 : 1; $("speedL").textContent = "Speed " + speed + "×"; }
+function restart(){ paused = false; updatePlay(); goTo(0); }
+$("play").addEventListener("click", togglePlay);
+$("prev").addEventListener("click", () => goTo(current - 1));
+$("next").addEventListener("click", () => goTo(current + 1));
+$("restart").addEventListener("click", restart);
+$("speed").addEventListener("click", cycleSpeed);
+document.addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === " "){ if (e.target.closest && e.target.closest("button")) return; e.preventDefault(); togglePlay(); }
+  else if (e.key === "ArrowRight") goTo(current + 1);
+  else if (e.key === "ArrowLeft") goTo(current - 1);
+  else if (e.key === "r" || e.key === "R") restart();
+  else if (e.key === "s" || e.key === "S") cycleSpeed();
+});
+
+updatePlay();
+goTo(0);
+})();
+</script>
+</body>
+</html>

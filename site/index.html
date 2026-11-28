@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>openxor</title>
+<script>
+  // Light from 07:00 to 18:59 on the visitor's own clock, dark otherwise. Re-checked every minute.
+  (function () {
+    function apply() { var h = new Date().getHours(); document.documentElement.dataset.mode = h >= 7 && h < 19 ? 'light' : 'dark'; }
+    apply(); setInterval(apply, 60000);
+  })();
+</script>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #000000; --dim: #8a8a8a; --faint: #cfcfcf;
+    --lab: #e3e3e3; --list: #e3e3e3; --list-k: #cfcfcf;
+    --lh: 20px; color-scheme: light;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  }
+  :root[data-mode="dark"] {
+    --bg: #000000; --fg: #f2f2f2; --dim: #7a7a7a; --faint: #333333;
+    --lab: #2b2b2b; --list: #1d1d1d; --list-k: #2e2e2e; color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--fg); font: 16px/var(--lh) var(--mono); -webkit-font-smoothing: antialiased; padding: 0 20px 80px; }
+  a { color: inherit; text-decoration: none; }
+  .col { max-width: 76ch; }
+  p { margin: 0 0 var(--lh); }
+  .dim { color: var(--dim); }
+  header { margin-top: calc(var(--lh) * 2); }
+  .badge { background: var(--lab); padding: 0 1ch; margin-left: 1ch; }
+  .badge.inv { background: var(--fg); color: var(--bg); }
+
+  .actions { list-style: none; margin: var(--lh) 0 calc(var(--lh) * 2); padding: 0; background: var(--list); }
+  .actions li > a, .actions li > span.row { display: flex; }
+  .actions .ic { background: var(--list-k); width: 3ch; text-align: center; flex: none; }
+  .actions .tx { padding: 0 1ch; min-width: 0; }
+  .actions .tx .dim { margin-left: 1ch; }
+  .actions li > a:hover .ic, .actions li > a:focus-visible .ic { background: var(--fg); color: var(--bg); }
+  .actions li > a:hover .tx, .actions li > a:focus-visible .tx { background: var(--fg); color: var(--bg); }
+  .actions li > a:focus-visible { outline: none; }
+
+  details { margin-bottom: calc(var(--lh) * 2); }
+  summary { list-style: none; cursor: pointer; text-transform: uppercase; }
+  summary::-webkit-details-marker { display: none; }
+  summary::before { content: "▾"; display: inline-block; width: 2ch; }
+  details:not([open]) summary::before { content: "▸"; }
+  summary:hover { background: var(--lab); }
+  .body { padding-left: 1ch; }
+
+  fieldset { border: 2px solid var(--fg); margin: 0 0 var(--lh); padding: var(--lh) 2ch; min-width: 0; }
+  legend { margin: 0 auto; padding: 0 1ch; text-transform: uppercase; }
+
+  .pad { font-size: clamp(9.5px, 2.75vw, 16px); line-height: 1.25; }
+  .pad .hdr { display: flex; justify-content: space-between; gap: 2ch; flex-wrap: wrap; }
+  .bytes { display: grid; grid-template-columns: repeat(16, 3ch); margin: 1.25em 0; }
+  .bytes .used { color: var(--faint); }
+  .bytes .next { background: var(--fg); color: var(--bg); }
+  .bytes .zero { color: var(--dim); }
+  .row3 { display: grid; grid-template-columns: 9ch repeat(16, 3ch); }
+  .row3 .lb { color: var(--dim); }
+  .row3 .on { background: var(--fg); color: var(--bg); }
+  .caption { margin-top: 1.25em; color: var(--dim); min-height: 2.5em; }
+
+  table { border-collapse: collapse; width: 100%; }
+  td, th { text-align: left; vertical-align: top; padding: 0 2ch 0 0; font-weight: normal; }
+  th { text-transform: uppercase; color: var(--dim); }
+  .cmds td:first-child { white-space: nowrap; }
+  .cmds tr:hover td { background: var(--lab); }
+  .inv { background: var(--fg); color: var(--bg); padding: 0 1ch; }
+  .ok { background: var(--lab); padding: 0 1ch; }
+
+  .steps { display: grid; grid-template-columns: 4ch 7ch 1fr; row-gap: var(--lh); }
+  .steps .n { color: var(--dim); }
+  pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .term { font-size: clamp(10px, 2.9vw, 16px); }
+  .term .g { background: var(--fg); color: var(--bg); }
+  .cursor { animation: blink 1.06s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  ul.limits { margin: 0; padding: 0; list-style: none; }
+  ul.limits li { display: grid; grid-template-columns: 3ch 1fr; margin-bottom: var(--lh); }
+
+  /* download */
+  .rel { margin-bottom: var(--lh); }
+  .files .hash { display: block; color: var(--dim); padding: 0 1ch 0 4ch; background: var(--bg); white-space: pre; }
+  .files li + li { margin-top: 0; }
+  .files .sz { color: var(--dim); margin-left: auto; padding-left: 2ch; white-space: nowrap; }
+  .files li > a .tx, .files li > span.row .tx { flex: 1; display: flex; flex-wrap: wrap; column-gap: 1ch; }
+  .check { all: unset; cursor: pointer; display: inline-flex; margin: 0 0 var(--lh); }
+  .check .k { background: var(--list-k); padding: 0 1ch; }
+  .check .l { background: var(--lab); padding: 0 1ch; text-transform: uppercase; }
+  .check:hover .l, .check:focus-visible .l { background: var(--fg); color: var(--bg); }
+  .check[disabled] { opacity: .5; cursor: default; }
+  #liveOut { margin-bottom: var(--lh); }
+  #liveOut:empty { display: none; }
+
+  footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--lab); padding: 0 20px; display: flex; justify-content: space-between; gap: 2ch; font-size: 14px; }
+  footer span:last-child { color: var(--dim); }
+
+  @media (max-width: 640px) {
+    body { font-size: 14px; padding: 0 16px 80px; }
+    .steps { grid-template-columns: 3ch 1fr; }
+    .steps .w { grid-column: 2; }
+    .steps .d { grid-column: 2; margin-top: calc(var(--lh) * -1); }
+    fieldset { padding: var(--lh) 1ch; }
+    .row3 { grid-template-columns: repeat(16, 3ch); }
+    .row3 .lb { grid-column: 1 / -1; }
+    .files .hash { padding-left: 1ch; font-size: 12px; }
+  }
+</style>
+</head>
+<body>
+
+<main class="col">
+<header>
+  <p><span>openxor</span><span class="badge">0.1.0 · experimental</span><span class="badge inv">MOCK</span></p>
+  <p>openxor is a one-time pad for two people who can meet once. You plug in two USB sticks, it fills them with the same truly random noise, and from then on every message spends a slice of that noise and destroys it. There is no key to solve, so it holds even if someone proves P = NP.</p>
+  <p class="dim">A command-line tool for macOS, Windows and Linux. No accounts, no servers, no network code.</p>
+</header>
+
+<ul class="actions">
+  <li><a href="#download"><span class="ic">⭢</span><span class="tx">Download for macOS, Windows or Linux</span></a></li>
+  <li><a href="walkthrough.html"><span class="ic">⭢</span><span class="tx">Watch the first-meeting walkthrough</span></a></li>
+  <li><a href="#limits"><span class="ic">⭢</span><span class="tx">Read the limits before you trust it</span></a></li>
+  <li><a href="https://github.com/orlyjamie/openxor"><span class="ic">⭢</span><span class="tx">Read the source on GitHub</span></a></li>
+</ul>
+
+<details open>
+  <summary>The pad</summary>
+  <div class="body">
+    <p>A one-time pad is a long run of random bytes that only you and one other person hold. To send, openxor combines each byte of your message with the next unused pad byte (XOR). Your contact does the same with their copy to get the message back. Then both sides overwrite those pad bytes, so they can never be used again.</p>
+    <fieldset class="pad" aria-label="animated pad example">
+      <legend>Example</legend>
+      <div class="hdr"><span>pad jamie → sam</span><span>offset <span id="off">0x0000</span></span><span id="left">128 B left</span></div>
+      <div class="bytes" id="bytes" aria-hidden="true"></div>
+      <div class="row3" id="rMsg"><span class="lb">message</span></div>
+      <div class="row3" id="rPad"><span class="lb">pad</span></div>
+      <div class="row3" id="rOut"><span class="lb">sent ⊕</span></div>
+      <div class="caption" id="cap">&nbsp;</div>
+    </fieldset>
+    <p class="dim">Every message is rounded up to 16 bytes, so its length gives less away. A real pad is gigabytes, not 128 bytes.</p>
+  </div>
+</details>
+
+<details open id="how">
+  <summary>How it works</summary>
+  <div class="body">
+    <div class="steps">
+      <span class="n">01</span><span class="w">MEET</span><span class="d">Sit down together once, Wi-Fi off, both USB sticks in one laptop.</span>
+      <span class="n">02</span><span class="w">MAKE</span><span class="d">openxor fills both sticks with the same random noise: one pad for each direction, locked with a password each.</span>
+      <span class="n">03</span><span class="w">SEND</span><span class="d">Each message spends fresh pad bytes, and those bytes are wiped before the scrambled text even reaches your screen. Paste it into email, Signal, anything.</span>
+      <span class="n">04</span><span class="w">RENEW</span><span class="d">When the pad runs low, meet again. openxor tells you how much is left.</span>
+    </div>
+    <p></p>
+    <fieldset class="term">
+      <legend>Example</legend>
+<pre>$ openxor
+openxor 0.1.0 · drive KINGSTON 32GB unlocked
+
+  contacts
+  1  sam     ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░  97% left
+  2  alex    ▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░  51% left
+
+  <span class="g">1</span>  send a message
+  2  read a message
+  3  set up a new contact
+  4  status
+  q  quit
+
+choose 1–4 › <span class="cursor">█</span></pre>
+    </fieldset>
+  </div>
+</details>
+
+<details open>
+  <summary>Commands</summary>
+  <div class="body">
+    <table class="cmds">
+      <tr><td>openxor</td><td>interactive menu; start here</td></tr>
+      <tr><td>openxor make</td><td>set up a new contact on two drives</td></tr>
+      <tr><td>openxor send</td><td>scramble a message or file for a contact</td></tr>
+      <tr><td>openxor receive</td><td>check, unscramble, then wipe those pad bytes</td></tr>
+      <tr><td>openxor status</td><td>how much pad is left for each contact</td></tr>
+      <tr><td>openxor selftest</td><td>check this machine's randomness, drive and wipe</td></tr>
+      <tr><td>openxor split</td><td>split any file into shares; any K of N rebuild it</td></tr>
+      <tr><td>openxor join</td><td>rebuild a split file from its shares</td></tr>
+      <tr><td>openxor forget</td><td>wipe a contact's pads for good</td></tr>
+    </table>
+  </div>
+</details>
+
+<details open>
+  <summary>What survives P = NP</summary>
+  <div class="body">
+    <p>Today's encryption is a bet that some maths problems are too hard to solve. A fast P = NP algorithm would win that bet for the attacker, including on traffic recorded years earlier.</p>
+    <table>
+      <tr><th></th><th>today</th><th>fast P = NP</th></tr>
+      <tr><td>HTTPS / TLS</td><td><span class="ok">safe</span></td><td><span class="inv">readable</span></td></tr>
+      <tr><td>VPNs</td><td><span class="ok">safe</span></td><td><span class="inv">readable</span></td></tr>
+      <tr><td>Signal, PGP</td><td><span class="ok">safe</span></td><td><span class="inv">readable</span></td></tr>
+      <tr><td>password vaults</td><td><span class="ok">safe</span></td><td><span class="inv">cracked</span></td></tr>
+      <tr><td>openxor</td><td><span class="ok">safe</span></td><td><span class="ok">safe</span></td></tr>
+    </table>
+  </div>
+</details>
+
+<details open id="limits">
+  <summary>Limits</summary>
+  <div class="body">
+    <ul class="limits">
+      <li><span>—</span><span>You have to meet in person. That is the whole point, and the whole cost.</span></li>
+      <li><span>—</span><span>One byte of pad per byte sent. A gigabyte covers years of text, or one gigabyte-sized file.</span></li>
+      <li><span>—</span><span>It hides what you say, not that you're talking or when.</span></li>
+      <li><span>—</span><span>A stolen stick and its password expose future messages, not past ones: spent pad is already gone.</span></li>
+      <li><span>—</span><span>Flash memory can keep stray copies of wiped data. Destroy old sticks physically.</span></li>
+      <li><span>—</span><span>Malware on your computer beats any cipher. Use a machine you trust.</span></li>
+    </ul>
+  </div>
+</details>
+
+<details open id="download">
+  <summary>Download</summary>
+  <div class="body">
+    <p class="rel" id="relLine">No release yet. Files and their fingerprints appear here automatically when the first release is built.</p>
+    <ul class="actions files" id="files"></ul>
+    <button class="check" id="liveBtn" hidden><span class="k">⭢</span><span class="l">Check these against GitHub</span></button>
+    <pre id="liveOut" aria-live="polite"></pre>
+    <p>A fingerprint on the same page as the download only proves the file arrived intact. What stops a tampered release is checks 2 and 3: a public signature tying each file to a public build of the public source, and the option to rebuild it yourself and get the identical file.</p>
+    <fieldset class="term">
+      <legend>Verify on your computer</legend>
+<pre><span class="dim"># 1. the file matches the fingerprint above</span>
+$ shasum -a 256 <span class="fname">openxor-0.1.0-darwin-arm64</span>
+<span class="dim">  windows: certutil -hashfile openxor-0.1.0-windows-amd64.exe SHA256</span>
+
+<span class="dim"># 2. GitHub Actions built it from this repo (signed, publicly logged)</span>
+$ gh attestation verify <span class="fname">openxor-0.1.0-darwin-arm64</span> --repo orlyjamie/openxor
+
+<span class="dim"># 3. or rebuild it yourself and compare fingerprints</span>
+$ git clone https://github.com/orlyjamie/openxor && cd openxor
+$ git checkout <span class="tagname">v0.1.0</span> && make reproduce</pre>
+    </fieldset>
+  </div>
+</details>
+
+<details open id="about">
+  <summary>About</summary>
+  <div class="body">
+    <p>openxor is an experimental personal project by Jamieson O'Reilly. It has not been independently audited. Until it has been, don't rely on it where a mistake could put someone in danger.</p>
+    <p class="dim">This page loads nothing from anywhere else unless you press “check these against GitHub”. openxor itself never touches the network.</p>
+  </div>
+</details>
+</main>
+
+<footer><span>openxor 0.1.0 · mock</span><span id="modeNote"></span></footer>
+
+<!-- Written by .github/workflows/release.yml at release time. null = nothing released yet. -->
+<script type="application/json" id="release">null</script>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const hex = b => b.toString(16).padStart(2, '0');
+  const REPO = 'orlyjamie/openxor';
+
+  // ---- footer note for the time-based theme ----
+  function modeNote() {
+    $('modeNote').textContent = document.documentElement.dataset.mode === 'dark' ? 'night mode until 07:00 your time' : 'day mode until 19:00 your time';
+  }
+  modeNote(); setInterval(modeNote, 60000);
+
+  // ---- downloads: rendered from the release manifest ----
+  let rel = null;
+  try { rel = JSON.parse($('release').textContent); } catch (_) {}
+  let sample = false;
+  if (!rel && location.protocol === 'file:') {
+    sample = true;   // local preview only: shows the layout with made-up values
+    rel = { version: '0.1.0', tag: 'v0.1.0', commit: '7c41e9a', built: '2026-12-01', files: [
+      { os: 'macOS', arch: 'Apple silicon', name: 'openxor-0.1.0-darwin-arm64', size: 2961408, sha256: '82c685c66f29b6ba84401d8b375fd022ce3fb908fb0eac8ed2b1465d428bf09d' },
+      { os: 'macOS', arch: 'Intel', name: 'openxor-0.1.0-darwin-amd64', size: 3080192, sha256: 'eb6ed60ac8193c6ccfb866d38aa47a4e1131cb1fd13ef16f2e24734b557edfce' },
+      { os: 'Windows', arch: 'x64', name: 'openxor-0.1.0-windows-amd64.exe', size: 3145728, sha256: 'cdd2e66d87b180997bd4861f85e802a8210a17bc58da485e768c210bf6880f76' },
+      { os: 'Windows', arch: 'arm64', name: 'openxor-0.1.0-windows-arm64.exe', size: 2998272, sha256: 'db93b7fb76c03fd2b936b68493024e60c4264deb36e0a35c7ada1eac905d9057' },
+      { os: 'Linux', arch: 'x64', name: 'openxor-0.1.0-linux-amd64', size: 2899968, sha256: '7ba445e5c37df9bbfd57b56d2a5c4bdf0f0d45540d35b7fe419d61f95bef2d9e' },
+      { os: 'Linux', arch: 'arm64', name: 'openxor-0.1.0-linux-arm64', size: 2834432, sha256: 'c0726f59a4cf9edc7b51c5e64fbd85ae088801a2255d042e1c133f85afcb5252' },
+    ] };
+  }
+  const mb = n => (n / 1048576).toFixed(1) + ' MB';
+  const groups = h => { const g = h.match(/.{1,8}/g); return g.slice(0, 4).join(' ') + '\n       ' + g.slice(4).join(' '); };
+  if (rel) {
+    const line = $('relLine');
+    line.textContent = '';
+    line.append(`openxor ${rel.version} · built ${rel.built} by GitHub Actions from commit ${rel.commit}`);
+    if (sample) { const b = document.createElement('span'); b.className = 'badge inv'; b.textContent = 'SAMPLE VALUES · LOCAL PREVIEW'; line.append(b); }
+    const ul = $('files');
+    for (const f of rel.files) {
+      const li = document.createElement('li');
+      const a = document.createElement(sample ? 'span' : 'a');
+      a.className = sample ? 'row' : '';
+      if (!sample) a.href = `https://github.com/${REPO}/releases/download/${rel.tag}/${f.name}`;
+      a.innerHTML = `<span class="ic">${sample ? '·' : '↓'}</span><span class="tx"><span></span><span class="dim"></span><span class="sz"></span></span>`;
+      const [nm, ar, sz] = a.querySelectorAll('.tx > span');
+      nm.textContent = `${f.os} ${f.arch}`; ar.textContent = f.name; sz.textContent = mb(f.size);
+      const h = document.createElement('span'); h.className = 'hash'; h.textContent = 'sha256 ' + groups(f.sha256); h.setAttribute('aria-label', 'sha256 ' + f.sha256);
+      li.append(a, h); ul.append(li);
+    }
+    document.querySelectorAll('.tagname').forEach(e => e.textContent = rel.tag);
+    $('liveBtn').hidden = false;
+  }
+
+  // ---- optional live cross-check: GitHub computes its own sha256 for every release file ----
+  $('liveBtn').addEventListener('click', async () => {
+    const out = $('liveOut'), btn = $('liveBtn');
+    btn.disabled = true; out.textContent = `asking api.github.com about ${REPO} ${rel.tag}…`;
+    try {
+      const r = await fetch(`https://api.github.com/repos/${REPO}/releases/tags/${rel.tag}`, { headers: { Accept: 'application/vnd.github+json' } });
+      if (r.status === 404) { out.textContent = `GitHub has no public release ${rel.tag} yet, so there is nothing to compare against.`; return; }
+      if (!r.ok) { out.textContent = `GitHub answered ${r.status}. Try again later, or use the checks below.`; return; }
+      const gh = await r.json();
+      const byName = Object.fromEntries((gh.assets || []).map(a => [a.name, (a.digest || '').replace(/^sha256:/, '')]));
+      out.textContent = rel.files.map(f => {
+        const d = byName[f.name];
+        if (d === undefined) return `–  ${f.name}  not in the GitHub release`;
+        if (!d) return `?  ${f.name}  GitHub has no fingerprint for this file`;
+        return d === f.sha256 ? `✓  ${f.name}  matches GitHub's record` : `✗  ${f.name}  DIFFERS from GitHub's record. Don't run it.`;
+      }).join('\n');
+    } catch (e) {
+      out.textContent = "Couldn't reach GitHub from this page. The checks below work offline.";
+    } finally { btn.disabled = false; }
+  });
+
+  // ---- pad animation ----
+  const N = 128, W = 16;
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const msgs = ['home safe', 'meet thurs 7pm', 'use side door', 'all good here', 'call me at 9', 'on my way', 'got it', 'see you soon'];
+  const bytesEl = $('bytes');
+  const rows = { m: $('rMsg'), p: $('rPad'), o: $('rOut') };
+  const cap = $('cap'), off = $('off'), left = $('left');
+  let pad, cells, offset;
+  const cellsFor = r => Array.from({ length: W }, () => { const s = document.createElement('span'); s.textContent = '  '; r.appendChild(s); return s; });
+  const rc = { m: cellsFor(rows.m), p: cellsFor(rows.p), o: cellsFor(rows.o) };
+  const wait = ms => new Promise(r => setTimeout(r, reduce ? Math.min(ms, 60) : ms));
+  function newPad() {
+    pad = new Uint8Array(N); crypto.getRandomValues(pad);
+    bytesEl.textContent = '';
+    cells = Array.from(pad, b => { const s = document.createElement('span'); s.textContent = hex(b); bytesEl.appendChild(s); return s; });
+    offset = 0; meta();
+  }
+  function meta() { off.textContent = '0x' + offset.toString(16).padStart(4, '0'); left.textContent = (N - offset) + ' B left'; }
+  function clearRows() { for (const k in rc) rc[k].forEach(s => { s.textContent = '  '; s.className = ''; }); }
+  async function sendOne(text) {
+    clearRows();
+    cap.textContent = 'typing a message…';
+    for (let i = 0; i < text.length; i++) { rc.m[i].textContent = text[i] === ' ' ? '␣' : text[i] + ' '; await wait(90); }
+    for (let i = text.length; i < W; i++) { rc.m[i].textContent = '··'; rc.m[i].className = 'lb'; }
+    await wait(500);
+    cap.textContent = 'taking the next 16 unused pad bytes…';
+    for (let i = 0; i < W; i++) cells[offset + i].className = 'next';
+    await wait(900);
+    cap.textContent = 'message ⊕ pad = what gets sent. Without the pad, every message of this length is equally likely.';
+    const msgBytes = new TextEncoder().encode(text.padEnd(W, '\0'));
+    for (let i = 0; i < W; i++) {
+      rc.p[i].textContent = hex(pad[offset + i]); rc.p[i].className = 'on';
+      rc.o[i].textContent = hex(msgBytes[i] ^ pad[offset + i]);
+      await wait(70);
+    }
+    await wait(1400);
+    cap.textContent = 'wiping those pad bytes so they can never be used again…';
+    for (let i = 0; i < W; i++) { cells[offset + i].textContent = '00'; cells[offset + i].className = 'zero'; rc.p[i].className = ''; }
+    await wait(700);
+    for (let i = 0; i < W; i++) { cells[offset + i].textContent = '··'; cells[offset + i].className = 'used'; }
+    offset += W; meta();
+    await wait(1600);
+  }
+  (async function loop() {
+    for (;;) {
+      newPad();
+      for (const m of msgs) await sendOne(m);
+      clearRows();
+      cap.textContent = 'pad used up. Meet again and make a fresh one.';
+      await wait(2600);
+    }
+  })();
+})();
+</script>
+</body>
+</html>
