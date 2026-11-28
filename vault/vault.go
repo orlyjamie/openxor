@@ -346,6 +346,36 @@ func Open(path string, password []byte) (*Vault, error) {
 	return v, nil
 }
 
+// Info is what a vault file's header says without unlocking it.
+type Info struct {
+	Pickup   bool
+	Settings Settings
+}
+
+// Inspect reads a vault's header without unlocking it: whether it is still
+// locked with a pickup code, and its Argon2id settings.
+func Inspect(path string) (Info, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Info{}, err
+	}
+	defer f.Close()
+	hdr := make([]byte, headerSize)
+	if _, err := f.ReadAt(hdr, 0); err != nil || string(hdr[0:4]) != magic || binary.LittleEndian.Uint16(hdr[4:6]) != formatVersion {
+		return Info{}, ErrFormat
+	}
+	slot := hdr[slotA : slotA+slotSize]
+	s := Settings{
+		MemoryKiB: binary.LittleEndian.Uint32(slot[0:4]),
+		Passes:    binary.LittleEndian.Uint32(slot[4:8]),
+		Lanes:     slot[8],
+	}
+	if !s.valid() {
+		return Info{}, ErrFormat
+	}
+	return Info{Pickup: slot[9]&1 == 1, Settings: s}, nil
+}
+
 // Close closes the vault file and clears the vault key from memory.
 func (v *Vault) Close() error {
 	v.mu.Lock()
