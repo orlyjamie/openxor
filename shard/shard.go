@@ -112,6 +112,7 @@
 package shard
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
@@ -349,10 +350,6 @@ var ErrFormat = errors.New("shard: the rebuilt secret is not in openxor's format
 // ErrShares is returned by Combine for shares with repeated or zero x values,
 // or of different lengths.
 var ErrShares = errors.New("shard: shares need different non-zero x values and the same length")
-
-// errNotBuilt is returned by the parts of shard format 3 that are not built
-// yet.
-var errNotBuilt = errors.New("shard: format 3 is not built yet")
 
 // ErrCheck is returned by Scramble when rebuilding from the new shards does
 // not give back the original. It means a bug or faulty memory, and the shards
@@ -754,7 +751,36 @@ func encode(s Secret, total int) ([]byte, error) {
 // ErrFormat if the block is not laid out the way encode lays it out. It looks
 // only at the bytes before the naming keys.
 func decode(b []byte, total int) (Secret, error) {
-	return Secret{}, errNotBuilt
+	end := len(b) - perShard*total
+	if end < fixedLen {
+		return Secret{}, ErrFormat
+	}
+	nameLen := int(b[1])
+	lenAt := 2 + nameLen
+	contentAt := lenAt + 8
+	if contentAt > end {
+		return Secret{}, ErrFormat
+	}
+	size := binary.LittleEndian.Uint64(b[lenAt:contentAt])
+	if size > uint64(end-contentAt) {
+		return Secret{}, ErrFormat
+	}
+	stop := contentAt + int(size)
+	// Every byte between the content and the naming keys must be 0. The bytes
+	// are looked at the same way whatever they hold.
+	var stray byte
+	for _, c := range b[stop:end] {
+		stray |= c
+	}
+	if stray != 0 {
+		return Secret{}, ErrFormat
+	}
+	s := Secret{Kind: Kind(b[0]), Name: string(b[2:lenAt])}
+	if checkSecret(s) != nil {
+		return Secret{}, ErrFormat
+	}
+	s.Content = bytes.Clone(b[contentAt:stop])
+	return s, nil
 }
 
 // binomial returns the number of ways to choose k of n things, or
@@ -893,7 +919,70 @@ func writeHeader(h []byte, set [16]byte, hardware bool, required, total, number,
 // every combination of required shards rebuilds block, as Checks describes,
 // and returns ErrCheck if any differs.
 func makeFiles(block []byte, set [16]byte, required, total int, hardware bool, rand io.Reader) ([][]byte, error) {
-	return nil, errNotBuilt
+	length := len(block)
+	keysAt, padsAt := length-perShard*total, length-PadSize*total
+	ownAt := HeaderSize + length
+	tauAt, sigmaAt, sumAt := ownAt+PadSize, ownAt+PadSize+mac.TagSize, ownAt+ChecksSize
+
+	files := make([][]byte, total)
+	data := make([][]byte, total)
+	for i := range files {
+		files[i] = make([]byte, Overhead+length)
+		data[i] = files[i][HeaderSize:ownAt:ownAt]
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			for _, f := range files {
+				clear(f)
+			}
+		}
+	}()
+
+	// The sharing coefficients, then last the own keys.
+	if err := share(data, block, required, rand); err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		own := f[ownAt:tauAt]
+		if _, err := io.ReadFull(rand, own); err != nil {
+			return nil, err
+		}
+		own[PadSize-1] &= 0x7f
+	}
+
+	// msg is a header followed by the block without its check pads: what the
+	// own checks cover.
+	msg := make([]byte, HeaderSize+padsAt)
+	defer clear(msg)
+	copy(msg[HeaderSize:], block[:padsAt])
+	key := make([]byte, mac.KeySize)
+	defer clear(key)
+	for i, f := range files {
+		writeHeader(f[:HeaderSize], set, hardware, required, total, i+1, length)
+		copy(msg, f[:HeaderSize])
+		copy(key, f[ownAt:tauAt])
+		copy(key[PadSize:], block[padsAt+PadSize*i:padsAt+PadSize*(i+1)])
+		tau, err := mac.Sum(msg, key)
+		if err != nil {
+			return nil, err
+		}
+		copy(f[tauAt:sigmaAt], tau[:])
+		clear(tau[:])
+		sigma, err := mac.Sum(f[:sigmaAt], block[keysAt+KeySize*i:keysAt+KeySize*(i+1)])
+		if err != nil {
+			return nil, err
+		}
+		copy(f[sigmaAt:sumAt], sigma[:])
+		clear(sigma[:])
+		sum := sha256.Sum256(f[:sumAt])
+		copy(f[sumAt:], sum[:])
+	}
+	if err := verify(data, required, block); err != nil {
+		return nil, err
+	}
+	ok = true
+	return files, nil
 }
 
 // sameSecret reports whether a and b are the same secret. The contents are
@@ -920,7 +1009,161 @@ func sameSecret(a, b Secret) bool {
 // The shards hold their checks, which MarshalBinary writes. Call Clear on
 // each once its file is saved.
 func Scramble(s Secret, required, total int, r Randomness) ([]Shard, error) {
-	return nil, errNotBuilt
+	if err := checkSettings(required, total); err != nil {
+		return nil, err
+	}
+	if r.Set == nil || r.Coefficients == nil {
+		return nil, errors.New("shard: Scramble needs a reader for the set ID and one for the other random bytes")
+	}
+	block, err := encode(s, total)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(block)
+	var set [16]byte
+	if _, err := io.ReadFull(r.Set, set[:]); err != nil {
+		return nil, err
+	}
+	// The naming keys, then the check pads, straight into the block.
+	length := len(block)
+	keysAt, padsAt := length-perShard*total, length-PadSize*total
+	if _, err := io.ReadFull(r.Coefficients, block[keysAt:]); err != nil {
+		return nil, err
+	}
+	for i := range total {
+		block[padsAt+PadSize*i+PadSize-1] &= 0x7f
+	}
+	files, err := makeFiles(block, set, required, total, r.Hardware, r.Coefficients)
+	if err != nil {
+		return nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			for _, f := range files {
+				clear(f)
+			}
+		}
+	}()
+
+	res, err := Unscramble(files, Options{})
+	defer clear(res.Secret.Content)
+	if err != nil || res.Tried != 1 || len(res.Named) != 0 || len(res.Used) != required || !sameSecret(res.Secret, s) {
+		return nil, ErrCheck
+	}
+	for i, p := range res.Used {
+		if p != i {
+			return nil, ErrCheck
+		}
+	}
+
+	shards := make([]Shard, total)
+	ownAt := HeaderSize + length
+	for i, f := range files {
+		c := new(checks)
+		copy(c[:], f[ownAt:ownAt+ChecksSize])
+		// The shard bytes stay where they are, and the rest of the file is
+		// cleared.
+		clear(f[:HeaderSize])
+		clear(f[ownAt:])
+		shards[i] = Shard{
+			Set:      set,
+			Required: required,
+			Total:    total,
+			Number:   i + 1,
+			Hardware: r.Hardware,
+			Data:     f[HeaderSize:ownAt:ownAt],
+			checks:   c,
+		}
+	}
+	ok = true
+	return shards, nil
+}
+
+// parsed is a shard file that parse accepted. Its methods return slices of
+// the file's bytes, which it doesn't copy.
+type parsed struct {
+	b       []byte
+	set     [16]byte
+	flags   byte
+	k, n    int
+	number  int
+	length  int
+	present bool // parse accepted it; false for a file left out
+}
+
+// header returns the file's header.
+func (p *parsed) header() []byte {
+	return p.b[:HeaderSize]
+}
+
+// data returns the shard bytes.
+func (p *parsed) data() []byte {
+	return p.b[HeaderSize : HeaderSize+p.length]
+}
+
+// headerAndData returns the header and the shard bytes, which a repeat has
+// the same as an earlier file.
+func (p *parsed) headerAndData() []byte {
+	return p.b[:HeaderSize+p.length]
+}
+
+// own returns the own key r.
+func (p *parsed) own() []byte {
+	at := HeaderSize + p.length
+	return p.b[at : at+PadSize]
+}
+
+// tau returns the own check τ.
+func (p *parsed) tau() []byte {
+	at := HeaderSize + p.length + PadSize
+	return p.b[at : at+mac.TagSize]
+}
+
+// named returns what the naming check covers: the header, the shard bytes,
+// the own key and the own check.
+func (p *parsed) named() []byte {
+	return p.b[:HeaderSize+p.length+PadSize+mac.TagSize]
+}
+
+// sigma returns the naming check σ.
+func (p *parsed) sigma() []byte {
+	at := HeaderSize + p.length + PadSize + mac.TagSize
+	return p.b[at : at+mac.TagSize]
+}
+
+// parse reads a shard file in place, refusing it in the first of the cases of
+// white paper section 10 that applies. It returns ErrNotShard if b is not a
+// shard file at all, a *VersionError if it is in another format version, and
+// ErrDamaged if it is damaged.
+func parse(b []byte) (parsed, error) {
+	if len(b) < len(magic) || string(b[:len(magic)]) != magic {
+		return parsed{}, ErrNotShard
+	}
+	if len(b) < HeaderSize {
+		return parsed{}, ErrDamaged
+	}
+	if b[4] != Version {
+		return parsed{}, &VersionError{Version: int(b[4])}
+	}
+	// The length field can hold up to 2^64 − 1, so it is compared without
+	// overflow.
+	if uint64(len(b)) < Overhead || binary.LittleEndian.Uint64(b[25:HeaderSize]) != uint64(len(b))-Overhead {
+		return parsed{}, ErrDamaged
+	}
+	length := len(b) - Overhead
+	sumAt := HeaderSize + length + ChecksSize
+	sum := sha256.Sum256(b[:sumAt])
+	if subtle.ConstantTimeCompare(sum[:], b[sumAt:]) != 1 {
+		return parsed{}, ErrDamaged
+	}
+	p := parsed{b: b, flags: b[5], k: int(b[6]), n: int(b[7]), number: int(b[8]), length: length, present: true}
+	copy(p.set[:], b[9:25])
+	if p.flags&^flagHardware != 0 || checkSettings(p.k, p.n) != nil || p.number < 1 || p.number > p.n ||
+		!validLength(length, p.n) || p.own()[PadSize-1]&0x80 != 0 {
+		return parsed{}, ErrDamaged
+	}
+	return p, nil
 }
 
 // Parse reads a shard file written by MarshalBinary. It returns ErrNotShard if
@@ -928,20 +1171,95 @@ func Scramble(s Secret, required, total int, r Randomness) ([]Shard, error) {
 // package does not read, and ErrDamaged if it was damaged after it was made or
 // could not have been written by MarshalBinary.
 func Parse(b []byte) (Shard, error) {
-	return Shard{}, errNotBuilt
+	p, err := parse(b)
+	if err != nil {
+		return Shard{}, err
+	}
+	c := new(checks)
+	copy(c[:], b[HeaderSize+p.length:HeaderSize+p.length+ChecksSize])
+	return Shard{
+		Set:      p.set,
+		Required: p.k,
+		Total:    p.n,
+		Number:   p.number,
+		Hardware: p.flags&flagHardware != 0,
+		Data:     bytes.Clone(p.data()),
+		checks:   c,
+	}, nil
 }
 
 // MarshalBinary writes s as a shard file, with the checks Scramble made or
 // Parse read. A Shard made any other way has no checks, and is written with
 // zero bytes in their place, which no rebuild is likely to be confirmed by.
 func (s Shard) MarshalBinary() ([]byte, error) {
-	return nil, errNotBuilt
+	if checkSettings(s.Required, s.Total) != nil || s.Number < 1 || s.Number > s.Total {
+		return nil, ErrSettings
+	}
+	length := len(s.Data)
+	if !validLength(length, s.Total) {
+		return nil, ErrLength
+	}
+	b := make([]byte, Overhead+length)
+	writeHeader(b[:HeaderSize], s.Set, s.Hardware, s.Required, s.Total, s.Number, length)
+	copy(b[HeaderSize:], s.Data)
+	sumAt := HeaderSize + length + ChecksSize
+	if s.checks != nil {
+		copy(b[HeaderSize+length:sumAt], s.checks[:])
+	}
+	sum := sha256.Sum256(b[:sumAt])
+	copy(b[sumAt:], sum[:])
+	return b, nil
+}
+
+// differs returns the first of "flags", "k", "n" and "length" in which a and b
+// differ, or "" if they agree about all four.
+func differs(a, b *parsed) string {
+	switch {
+	case a.flags != b.flags:
+		return "flags"
+	case a.k != b.k:
+		return "k"
+	case a.n != b.n:
+		return "n"
+	case a.length != b.length:
+		return "length"
+	}
+	return ""
+}
+
+// distinct returns how many different values numbers holds.
+func distinct(numbers []byte) int {
+	var seen [256]bool
+	d := 0
+	for _, x := range numbers {
+		if !seen[x] {
+			seen[x] = true
+			d++
+		}
+	}
+	return d
 }
 
 // countCombinations returns how many combinations of k of the positions in
 // numbers hold k different numbers, or maxCombinations + 1 if that is more.
 func countCombinations(numbers []byte, k int) int {
-	return 0
+	var times [256]int
+	for _, x := range numbers {
+		times[x]++
+	}
+	// ways[j] is how many ways there are to choose j different numbers, and
+	// a position for each, from the numbers counted so far.
+	ways := make([]int, k+1)
+	ways[0] = 1
+	for _, m := range times {
+		if m == 0 {
+			continue
+		}
+		for j := k; j >= 1; j-- {
+			ways[j] = min(maxCombinations+1, ways[j]+min(maxCombinations+1, ways[j-1]*m))
+		}
+	}
+	return ways[k]
 }
 
 // combinations calls f with each combination of k positions in numbers that
@@ -956,7 +1274,78 @@ func countCombinations(numbers []byte, k int) int {
 // positions before it hold enough different numbers to finish the
 // combination.
 func combinations(numbers []byte, k int, f func(c []int) bool) {
-	return
+	if k < 1 || k > len(numbers) {
+		return
+	}
+	// firstAt[x] is the first position that holds the number x, or
+	// len(numbers) if none does, and before[p] is how many different numbers
+	// the positions below p hold.
+	var firstAt [256]int
+	for x := range firstAt {
+		firstAt[x] = len(numbers)
+	}
+	before := make([]int, len(numbers)+1)
+	for p, x := range numbers {
+		before[p+1] = before[p]
+		if firstAt[x] == len(numbers) {
+			firstAt[x] = p
+			before[p+1]++
+		}
+	}
+	c := make([]int, k)
+	var taken [256]bool
+	// fill tries each position last below limit, in increasing order, as
+	// c[t−1], with c[t:] already chosen, and then fills c[:t−1] below it. It
+	// reports whether f asked to go on.
+	var fill func(t, limit int) bool
+	fill = func(t, limit int) bool {
+		for last := t - 1; last < limit; last++ {
+			x := numbers[last]
+			if taken[x] {
+				continue
+			}
+			c[t-1] = last
+			// The positions below last must hold t − 1 different numbers
+			// other than those of c[t−1:].
+			free := before[last]
+			for _, p := range c[t-1:] {
+				if firstAt[numbers[p]] < last {
+					free--
+				}
+			}
+			if free < t-1 {
+				continue
+			}
+			if t == 1 {
+				if !f(c) {
+					return false
+				}
+				continue
+			}
+			taken[x] = true
+			goOn := fill(t-1, last)
+			taken[x] = false
+			if !goOn {
+				return false
+			}
+		}
+		return true
+	}
+	fill(k, len(numbers))
+}
+
+// confirms reports whether the file p confirms the rebuilt block in msg,
+// which holds a header followed by the block: whether its own check is the MAC
+// of its header followed by the block without its check pads, under its own
+// key and its check pad in the block. It writes p's header into msg, and uses
+// key, which must be mac.KeySize bytes, for the key. The comparison takes the
+// same time whatever the bytes.
+func confirms(p *parsed, msg, key []byte, padsAt int) bool {
+	copy(msg, p.header())
+	copy(key, p.own())
+	pad := HeaderSize + padsAt + PadSize*(p.number-1)
+	copy(key[PadSize:], msg[pad:pad+PadSize])
+	return mac.Verify(msg[:HeaderSize+padsAt], key, p.tau())
 }
 
 // Unscramble rebuilds a secret from shard files made by Scramble, following
@@ -985,5 +1374,139 @@ func combinations(numbers []byte, k int, f func(c []int) bool) {
 // says which; the rest of the Result is empty. It never returns or keeps a
 // rebuilt block, a key or a check.
 func Unscramble(files [][]byte, opts Options) (Result, error) {
-	return Result{}, errNotBuilt
+	parsedFiles := make([]parsed, len(files))
+	var damaged []int
+	for i, b := range files {
+		p, err := parse(b)
+		switch {
+		case errors.Is(err, ErrDamaged):
+			damaged = append(damaged, i)
+		case err != nil:
+			return Result{}, &FileError{Position: i, Err: err}
+		default:
+			parsedFiles[i] = p
+		}
+	}
+	if len(damaged) > 0 && !opts.SkipDamaged {
+		return Result{}, &DamagedError{Positions: damaged}
+	}
+	refused := Result{Skipped: damaged}
+	var use []int // the files not left out
+	for i := range parsedFiles {
+		if parsedFiles[i].present {
+			use = append(use, i)
+		}
+	}
+	if len(use) == 0 {
+		return refused, &TooFewError{}
+	}
+
+	first := &parsedFiles[use[0]]
+	for _, i := range use[1:] {
+		p := &parsedFiles[i]
+		if p.set != first.set {
+			return refused, &MixedError{First: use[0], Other: i}
+		}
+		if field := differs(first, p); field != "" {
+			return refused, &ConflictError{First: use[0], Other: i, Field: field}
+		}
+	}
+
+	// The candidates: every file that isn't a repeat of an earlier one.
+	var cand []int
+	for _, i := range use {
+		p := &parsedFiles[i]
+		repeat := false
+		for _, c := range cand {
+			q := &parsedFiles[c]
+			if q.number == p.number && subtle.ConstantTimeCompare(q.headerAndData(), p.headerAndData()) == 1 {
+				repeat = true
+				break
+			}
+		}
+		if !repeat {
+			cand = append(cand, i)
+		}
+	}
+	k, n, length := first.k, first.n, first.length
+	numbers := make([]byte, len(cand))
+	for j, i := range cand {
+		numbers[j] = byte(parsedFiles[i].number)
+	}
+	if d := distinct(numbers); d < k {
+		return refused, &TooFewError{Required: k, Total: n, Given: d}
+	}
+	total := countCombinations(numbers, k)
+
+	// msg holds a header followed by the rebuilt block.
+	msg := make([]byte, HeaderSize+length)
+	defer clear(msg)
+	block := msg[HeaderSize:]
+	key := make([]byte, mac.KeySize)
+	defer clear(key)
+	padsAt, keysAt := length-PadSize*n, length-perShard*n
+
+	xs := make([]byte, k)
+	ys := make([][]byte, k)
+	used := make([]int, k)
+	confirmed := make([]bool, len(files))
+	tried := 0
+	accepted, anyConfirmed := false, false
+	var listed []Rebuild
+	combinations(numbers, k, func(c []int) bool {
+		tried++
+		for j, ci := range c {
+			used[j] = cand[ci]
+			xs[j] = numbers[ci]
+			ys[j] = parsedFiles[cand[ci]].data()
+		}
+		interpolate(block, xs, ys, 0)
+		// Every file is checked, whatever the others gave.
+		every, some := true, false
+		for _, i := range use {
+			ok := confirms(&parsedFiles[i], msg, key, padsAt)
+			confirmed[i] = ok
+			every = every && ok
+			some = some || ok
+		}
+		if every {
+			accepted = true
+			return false
+		}
+		if some {
+			anyConfirmed = true
+			if len(listed) < maxListed {
+				r := Rebuild{Used: append([]int(nil), used...), Confirmed: []int{}, Rejected: []int{}}
+				for _, i := range use {
+					if confirmed[i] {
+						r.Confirmed = append(r.Confirmed, i)
+					} else {
+						r.Rejected = append(r.Rejected, i)
+					}
+				}
+				listed = append(listed, r)
+			}
+		}
+		return tried < maxCombinations
+	})
+	if !accepted {
+		if !anyConfirmed {
+			return refused, &MismatchError{Tried: tried, Total: total}
+		}
+		return refused, &DisagreeError{Tried: tried, Total: total, Rebuilds: listed}
+	}
+
+	s, err := decode(block, n)
+	if err != nil {
+		return refused, err
+	}
+	res := Result{Secret: s, Used: append([]int(nil), used...), Named: []int{}, Skipped: damaged, Tried: tried, Total: total}
+	for _, i := range use {
+		p := &parsedFiles[i]
+		at := keysAt + KeySize*(p.number-1)
+		if !mac.Verify(p.named(), block[at:at+KeySize], p.sigma()) {
+			res.Named = append(res.Named, i)
+		}
+	}
+	return res, nil
 }
