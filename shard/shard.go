@@ -63,11 +63,11 @@
 // version 2.
 //
 // The checksum catches accidental damage, such as a failing drive. It does not
-// stop deliberate changes, because anyone can compute it again. Detecting a
-// deliberately altered shard without computational assumptions is open
-// question 1 of the white paper. Until then, the fingerprint inside the shared
-// block catches changes made by someone who does not know what was scrambled,
-// but that check is computational.
+// stop deliberate changes, because anyone can compute it again. Nor does the
+// fingerprint inside the shared block: it has no secret in it, so it shows
+// only that the shards fit together, not that nobody holding shards changed
+// what they rebuild (white paper section 10). Detecting a deliberately
+// altered shard is open question 1 of the white paper.
 //
 // # The hardware randomness label
 //
@@ -753,11 +753,11 @@ func misfits(shards []Shard, picked, use []int) []int {
 // that fails, it tries other combinations of the shards given, up to 1,000.
 //
 // It then checks every other shard given against the rebuilt secret, and
-// returns the positions in shards of any that do not fit: they were changed
-// after they were made, and the secret was rebuilt without them. The same
-// shard given twice counts once. Shards whose labels (Shard.Hardware)
-// disagree are refused with a *ConflictError, so when Unscramble succeeds,
-// every shard given has the same label.
+// returns the positions in shards of any that do not fit with the shards
+// used. Either those or one of the shards used was changed, and the secret
+// was rebuilt without them. The same shard given twice counts once. Shards
+// whose labels (Shard.Hardware) disagree are refused with a *ConflictError,
+// so when Unscramble succeeds, every shard given has the same label.
 func Unscramble(shards []Shard) (Secret, []int, error) {
 	if len(shards) == 0 {
 		return Secret{}, nil, &TooFewError{}

@@ -49,8 +49,9 @@ stops it before it has finished, including Ctrl-C, it saves no shards.
 const unscrambleHelp = `Usage: openxor unscramble SHARD... [--out DIR]
 
 Rebuilds a file, a folder or a typed secret from enough of its shards, and
-checks it against a fingerprint of the original kept inside them. It never
-overwrites anything.
+checks it against a fingerprint kept inside them, which shows that the shards
+fit together. That doesn't prove that nobody holding shards changed it
+(white paper section 10). It never overwrites anything.
 
 `
 
@@ -904,8 +905,8 @@ func readShard(path string) (shard.Shard, error) {
 
 // rebuildSecret rebuilds what was scrambled from shards, which were read from
 // the files in from. damaged is how many more were left out because they were
-// damaged. It says which shards, if any, don't fit with the others and were
-// left out too.
+// damaged. It says which shards, if any, don't fit with the ones it rebuilt
+// from and were left out too.
 func rebuildSecret(shards []shard.Shard, from []string, damaged int, stderr io.Writer) (shard.Secret, error) {
 	if len(shards) == 0 && damaged > 0 {
 		return shard.Secret{}, errors.New("every shard you gave is damaged, so there is nothing to rebuild from")
@@ -915,7 +916,7 @@ func rebuildSecret(shards []shard.Shard, from []string, damaged int, stderr io.W
 		return shard.Secret{}, unscrambleError(err, shards, from, damaged)
 	}
 	for _, i := range misfits {
-		fmt.Fprintf(stderr, "%s doesn't fit with the other shards, so it was changed after it was made. openxor rebuilt without it.\n", from[i])
+		fmt.Fprintf(stderr, "%s doesn't fit with the shards openxor rebuilt from, so either it or one of those was changed. openxor rebuilt without it.\n", from[i])
 	}
 	return secret, nil
 }
@@ -927,10 +928,8 @@ func saveRebuilt(secret shard.Secret, from shard.Shard, outDir string, stdout, s
 	used := from.Required
 	switch secret.Kind {
 	case shard.Text:
-		fmt.Fprintf(stderr, "✓ Rebuilt your typed secret from %d shards. It matches the fingerprint kept inside them:\n", used)
+		fmt.Fprintf(stderr, "✓ Rebuilt your typed secret from %d shards:\n", used)
 		fmt.Fprintln(stdout, string(secret.Content))
-		printLabel(stderr, from.Hardware)
-		return nil
 	case shard.File:
 		path, err := restoreFile(outDir, secret)
 		if err != nil {
@@ -953,8 +952,8 @@ func saveRebuilt(secret shard.Secret, from shard.Shard, outDir string, stdout, s
 			fmt.Fprintf(stderr, "  %s couldn't be used as a name on this computer, so it is now %s.\n", r[0], r[1])
 		}
 	}
-	fmt.Fprintln(stderr, "  It matches the fingerprint of the original kept inside the shards, so it is")
-	fmt.Fprintln(stderr, "  exactly what was scrambled. The shards are unchanged.")
+	fmt.Fprintln(stderr, "  It matches the fingerprint kept inside the shards, so they fit together.")
+	fmt.Fprintln(stderr, "  That doesn't prove nobody holding shards changed it (white paper section 10).")
 	printLabel(stderr, from.Hardware)
 	return nil
 }
