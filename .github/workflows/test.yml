@@ -185,7 +185,8 @@ jobs:
 
       # The same, for the shard format (white paper section 10 and appendix A.4): every
       # byte of every shard file, a rebuild from every combination of shards, and every
-      # negative case run through the checker's own unscramble.
+      # negative case run through the checker's own unscramble, and the list of shards that
+      # appendix A.4 prints.
       - name: Check the shard test vectors with Python
         run: python3 -I scripts/check_shard_vectors.py
 

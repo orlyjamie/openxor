@@ -24,6 +24,10 @@ the layout of appendix A.4. For each vector it:
 - runs each negative case through its own unscramble, step by step, and
   compares the whole outcome with the one the vector expects.
 
+With openxor's own vectors file, the default, it then checks that appendix A.4
+of the white paper lists every shard exactly as this script made it: the first
+16 shard bytes and the SHA-256 of each whole file.
+
 With --self-test it needs no vectors file. It checks the known answers that the
 white paper gives, then makes small sets of shards from fixed pseudo-random
 bytes and checks, with this script alone, that honest shards rebuild the file
@@ -52,7 +56,9 @@ import sys
 import traceback
 from pathlib import Path
 
-DEFAULT = Path(__file__).resolve().parent.parent / "shard" / "testdata" / "vectors.json"
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT = ROOT / "shard" / "testdata" / "vectors.json"
+PAPER = ROOT / "docs" / "whitepaper.md"
 
 # Section 4.2: the prime of the one-time MAC. The same number, 2^127 - 1, is the
 # mask that clears the top bit of a 16-byte number.
@@ -722,7 +728,7 @@ def given_file(item, vector_index, published, where):
         if not 0 <= cut <= len(b):
             raise Malformed("%s: the cut is longer than the file" % where)
         del b[cut:]
-    checksum = get(item, "checksum", str, where) if "checksum" in item else "keep"
+    checksum = get(item, "checksum", str, where)
     if checksum == "recompute":
         if len(b) < 32:
             raise Malformed("%s: a file of fewer than 32 bytes has no checksum to compute again" % where)
@@ -855,8 +861,43 @@ def check_vector(index, v, published, fail, totals):
             fail.append(str(e))
         totals["negative"] += 1
 
+    totals["listing"].append(listing(kind, file_name, k, n, made))
 
-def check_vectors(path):
+
+def listing(kind, file_name, k, n, made):
+    """Appendix A.4, The shards: one vector's entry in the white paper's list,
+    from the shards this script made. First its header, with the shard's number
+    shown as nn, then, for each shard, its first 16 shard bytes and the SHA-256
+    of its whole file."""
+    label = "typed secret" if kind == "text" else "%s %s" % (kind, file_name)
+    h = made["shards"][0]["header"]
+    lines = ["%s, %d of %d  %s %s %s %s %s nn %s %s" % (
+        label, k, n, h[0:4].hex(), h[4:5].hex(), h[5:6].hex(), h[6:7].hex(), h[7:8].hex(),
+        h[9:25].hex(), h[25:33].hex())]
+    width = len(str(n))
+    for s in made["shards"]:
+        f = s["file"]
+        lines.append("  shard %*d  %s  %s" % (width, s["number"], f[HEADER:HEADER + 16].hex(),
+                                             hashlib.sha256(f).hexdigest()))
+    return "\n".join(lines) + "\n"
+
+
+def check_paper(entries):
+    """Appendix A.4 lists every shard of every vector. The list must be exactly
+    what this script made, as a block of its own in the white paper, so that the
+    values printed there can't drift from the vectors file. Returns the problems."""
+    want = "```\n" + "\n".join(entries) + "```\n"
+    try:
+        paper = PAPER.read_text(encoding="utf-8")
+    except OSError as e:
+        return ["can't read the white paper to check its list of shards: %s" % e]
+    if want in paper:
+        return []
+    return ["white paper appendix A.4 doesn't list the shards exactly as this script made them. "
+            "The list, between the lines of three backquotes, should be:\n" + want]
+
+
+def check_vectors(path, paper=False):
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -893,7 +934,7 @@ def check_vectors(path):
         except Malformed:
             published.append(None)
 
-    totals = {"rebuilds": 0, "negative": 0}
+    totals = {"rebuilds": 0, "negative": 0, "listing": []}
     for i, v in enumerate(vectors):
         name = v["name"] if isinstance(v, dict) and isinstance(v.get("name"), str) else "vector %d" % i
         before = len(fail)
@@ -902,6 +943,13 @@ def check_vectors(path):
         except Malformed as e:
             fail.append(str(e))
         print(("ok    " if len(fail) == before else "FAIL  ") + name)
+
+    # The white paper's list of shards is checked only against openxor's own
+    # vectors file, and only once every vector in it is right.
+    if paper and not fail:
+        problems = check_paper(totals["listing"])
+        print(("ok    " if not problems else "FAIL  ") + "the list of shards in white paper appendix A.4")
+        fail.extend(problems)
 
     if fail:
         print()
@@ -1517,7 +1565,7 @@ def main(args):
     if len(args) > 1 or (args and args[0].startswith("-")):
         print(USAGE, file=sys.stderr)
         return 2
-    return check_vectors(Path(args[0]) if args else DEFAULT)
+    return check_vectors(Path(args[0]) if args else DEFAULT, paper=not args)
 
 
 if __name__ == "__main__":

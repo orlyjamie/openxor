@@ -162,7 +162,7 @@ The script uses the exact Go version named in `go.mod` (Go downloads it first if
 | `internal/pad/` | one-time pad primitives (XOR so far) |
 | `docs/whitepaper.md` | the white paper: the design in full |
 | `scripts/check_vectors.py` | checks the test vectors with a second implementation, written in Python from the white paper alone |
-| `scripts/check_shard_vectors.py` | checks the shard test vectors with a second implementation, in Python, recomputing every byte of every shard and rebuilding from every combination of shards |
+| `scripts/check_shard_vectors.py` | checks the shard test vectors with a second implementation, in Python, recomputing every byte of every shard, rebuilding from every combination of shards and running every negative case through its own unscramble; with `--self-test`, it checks on its own that forged or changed shards are refused |
 | `scripts/check_extractor.py` | checks the extractor's known answers with a second implementation, in Python |
 | `.github/workflows/test.yml` | tests on macOS, Windows and Linux, x64 and ARM, on every push |
 | `.github/workflows/release.yml` | builds each release on Linux, macOS and Windows, checks the files are identical, and makes a draft GitHub release, only for a tagged commit on main whose tests passed |
