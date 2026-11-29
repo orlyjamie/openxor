@@ -164,7 +164,7 @@
       <li><span>—</span><span>One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.</span></li>
       <li><span>—</span><span>Pads and shards made from hardware randomness on the computer you already have: timing jitter on every computer, plus the processor's noise circuit (RDSEED) on Intel and AMD, and a USB generator if you add one. Every source is checked with the NIST SP 800-90B health tests, then mixed with the computer's own randomness. <code>openxor selftest</code> shows which sources this computer has and how fast it makes pads.</span></li>
       <li><span>—</span><span>Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each drive is password-locked (Argon2id, AES-256).</span></li>
-      <li><span>—</span><span>Files kept for yourself: <code>openxor scramble</code> turns a file, a folder or a typed secret into shards kept in different places: two by default, both required, or any number with <code>--shards</code> and <code>--required</code>.</span></li>
+      <li><span>—</span><span>Files kept for yourself: <code>openxor scramble</code> turns a file, a folder or a typed secret into shards kept in different places: two by default, both required, or any number with <code>--shards</code> and <code>--required</code>. Each shard has its own one-time check, and <code>openxor unscramble</code> rebuilds the file only if every shard you give confirms it. If you keep one shard where nobody else can read it and give it with the others, the people holding the rest can't get a changed file past openxor, except with a chance far too small to matter.</span></li>
       <li><span>—</span><span>One static binary for macOS, Windows and Linux. No network code, no accounts, no telemetry.</span></li>
       <li><span>—</span><span>Reproducible builds with signed build provenance.</span></li>
       <li><span>—</span><span>Go packages for use in other programs.</span></li>
@@ -256,7 +256,7 @@ choose 1–4 › <span class="cursor">█</span></pre>
       <tr><td>openxor status</td><td>how much pad is left for each contact</td></tr>
       <tr><td>openxor selftest</td><td>check that openxor works on this computer: the published results, vaults and erasing, the randomness and the hardware sources it finds, and how long unlocking takes</td></tr>
       <tr><td>openxor scramble</td><td>turn a file, folder or typed secret into shards: two by default, both required</td></tr>
-      <tr><td>openxor unscramble</td><td>rebuild a file, folder or typed secret from enough of its shards</td></tr>
+      <tr><td>openxor unscramble</td><td>rebuild a file, folder or typed secret from enough of its shards, if every shard you give confirms it with its own check</td></tr>
       <tr><td>openxor forget</td><td>wipe a contact's pads for good</td></tr>
     </table>
   </div>
@@ -285,6 +285,7 @@ choose 1–4 › <span class="cursor">█</span></pre>
       <li><span>—</span><span>One byte of pad per byte sent. A gigabyte covers years of text, or one gigabyte-sized file.</span></li>
       <li><span>—</span><span>It hides what you say, not that you're talking or when.</span></li>
       <li><span>—</span><span>If someone steals your drive, they can read unread and future messages once they have your password, or without it if a fast P = NP method ever exists. Messages you've already read stay safe, because their pad bytes are erased. <a href="how.html#stolen"><u>More on this</u></a>.</span></li>
+      <li><span>—</span><span>Shards keep a file secret. They stop the people holding some of them from changing it only if at least one shard you give <code>openxor unscramble</code> reached you without anyone else reading it, such as one you kept yourself. If every shard you give has been through someone else's hands, nothing stops them. One made-up or changed shard can be enough to make openxor refuse, because it doesn't guess which shard is bad. If every shard you give still confirms the rebuilt file, openxor rebuilds the file anyway, and points out any shard that fails a second check. This check hasn't been reviewed outside the project yet.</span></li>
       <li><span>—</span><span>Flash memory can keep stray copies of wiped data. Destroy old drives physically.</span></li>
       <li><span>—</span><span>Malware on your computer beats any cipher. Use a machine you trust.</span></li>
     </ul>

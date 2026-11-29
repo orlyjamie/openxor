@@ -1,8 +1,8 @@
 # openxor white paper
 
-**Draft 0.4.1 · 30 November 2026 · Jamieson O'Reilly**
+**Draft 0.5 · 30 November 2026 · Jamieson O'Reilly**
 
-> **Status.** This is a design draft for review. openxor is being built to this specification in its [GitHub repository](https://github.com/orlyjamie/openxor). At Draft 0.4.1, the one-time MAC, the message format, the vault, hardware randomness, the health tests and the commands `generate`, `open`, `send`, `receive`, `status`, `forget`, `scramble`, `unscramble` and `selftest` exist, along with the interactive menu, the emergency wipe, shards made from hardware randomness, the test vectors in appendix A and the release workflow. The first release is still in progress. Nothing has been audited, and every format below may change before version 1.0. Changes are listed in the change log at the end. Where the draft makes a choice that is not settled, it says so and lists the question under [Open questions](#open-questions).
+> **Status.** This is a design draft for review. openxor is being built to this specification in its [GitHub repository](https://github.com/orlyjamie/openxor). At Draft 0.5, the one-time MAC, the message format, the vault, hardware randomness, the health tests and the commands `generate`, `open`, `send`, `receive`, `status`, `forget`, `scramble`, `unscramble` and `selftest` exist, along with the interactive menu, the emergency wipe, shards made from hardware randomness, the test vectors in appendix A and the release workflow. openxor writes and reads shard format 3 (sections 4.4 and 10), whose security argument has not been reviewed outside the project. The first release is still in progress. Nothing has been audited, and every format below may change before version 1.0. Changes are listed in the change log at the end. Where the draft makes a choice that is not settled, it says so and lists the question under [Open questions](#open-questions).
 
 ## Contents
 
@@ -100,15 +100,94 @@ h   = (B1·r^L + B2·r^(L−1) + … + BL·r) mod p
 tag = (h + s) mod p,  written as 16 bytes little-endian
 ```
 
-**Security.** For any two distinct inputs of at most `L` blocks, the probability over `r` that their hashes collide, or differ by any fixed value, is at most `L / p`. An attacker who sees one tagged message and submits one forgery succeeds with probability at most `L / p`, about `L / 2^127`, whatever their computing power. A 100 MB file is about 7 million blocks, giving at most about 2^−104 per attempt. Tags are compared in constant time.
+**Security.** For any two distinct inputs of at most `L` blocks, the probability over `r` that their hashes collide, or differ by any fixed value, is at most `(L + 1) / 2^127`. Their difference is a polynomial in `r` of degree at most `L`, with no constant term, and it isn't zero, because different inputs give different polynomials. So it takes any one value at no more than `L` values of `r`. Each value of `r` has probability `1 / 2^127`, except 0, which has `2 / 2^127`, because both 0 and `p` are read as 0, so those values of `r` have probability at most `(L + 1) / 2^127` in all. An attacker who sees one tagged message and submits one forgery succeeds with probability at most `(L + 2) / 2^127`, whatever their computing power. The extra `1 / 2^127` is for `s`, which is 0 twice as often as any other value, for the same reason: apart from that case, `s` is uniform modulo `p`, so the tag says nothing about `r`. A 100 MB file is about 7 million blocks, giving at most about 2^−104 per attempt. Tags are compared in constant time. Drafts before 0.5 gave `L / p` for both bounds, which is very slightly too small.
 
 ### 4.3 Threshold secret sharing
 
-For storage, openxor scrambles a file into `n` shards so that any `k` rebuild it and any `k − 1` reveal nothing about it (Shamir 1979). Each byte is shared independently with a random polynomial of degree `k − 1` over GF(2^8), so `n` is at most 255. The same arithmetic is used for every `k` and `n`, including the default of two shards with both required: each shard on its own is uniformly random, as it would be with XOR against a random file. `k` must be at least 2, because with `k` = 1 every shard would be a plain copy of the file. Multiplication and inversion in GF(2^8) run in constant time, without lookup tables indexed by secret bytes. As with a pad, this holds only if the random coefficients are truly random, so openxor makes them from hardware randomness, as it makes pads (section 5). Section 10 describes the shard format.
+For storage, openxor scrambles a file into `n` shards so that any `k` rebuild it and any `k − 1` reveal nothing about it (Shamir 1979). Each byte is shared independently with a random polynomial of degree `k − 1` over GF(2^8), so `n` is at most 255. The same arithmetic is used for every `k` and `n`, including the default of two shards with both required: each shard on its own is uniformly random, as it would be with XOR against a random file. `k` must be at least 2, because with `k` = 1 every shard would be a plain copy of the file. Multiplication and inversion in GF(2^8) run in constant time, without lookup tables indexed by secret bytes. As with a pad, this holds only if the random coefficients are truly random, so openxor makes them from hardware randomness, as it makes pads (section 5). Section 10 describes the shard format, and section 4.4 how shard format 3 checks that nobody holding shards changed what is rebuilt.
+
+### 4.4 Checking shards with one-time MACs
+
+**Not yet reviewed outside the project.** openxor writes and reads shard format 3, as this subsection and section 10 describe it. Nobody outside the project has checked the arguments below. The claims an outside cryptographer should check are listed at the end of this subsection.
+
+**The problem.** As reported in issue 16, shard format 2 keeps a file secret but doesn't stop people who hold shards from changing what is rebuilt (section 10). Its only check is a SHA-256 fingerprint inside the shared block. The fingerprint has no secret in it, so whoever controls what a rebuild gives can make a matching one.
+
+**The idea.** Format 3 gives every shard its own one-time MAC key (section 4.2), `r_j`, which is kept in that shard's file and nowhere else. Scramble uses it to compute `τ_j`, a check of the shared block, with a pad `s_j` that is kept inside the block. A shard on its own can't tell whether a block is right: only a rebuilt block, together with the shard's own key, can. `unscramble` accepts a rebuilt block only if every shard given confirms it with its own key. Someone who has never read a shard can make it confirm a wrong block only by guessing its key, with a chance that the bounds below put at about 2^−63 or less. So if one of the shards you give reached you without anyone else reading it, the people holding the others can get a different file accepted only with that tiny chance. A second key for each shard, `K_j`, kept inside the block, lets `unscramble` say which shards aren't as scramble made them, after it has accepted a rebuild.
+
+**Notation.** `a ‖ b` is `a` followed by `b`, and `B[i : j]` is bytes `i` to `j − 1` of `B`. `MAC(X, key)` is the one-time MAC of section 4.2 of the byte string `X`, under a 32-byte key whose first 16 bytes give `r` and last 16 give `s`. `h(X, r)` is its hash part, so `MAC(X, key) = (h(X, r) + s) mod p`, written as 16 bytes little-endian. For shard number `j`: `H_j` is its 33-byte header, `data_j` its `L` shard bytes, `B` the shared block of `L` bytes, and `M = B[0 : L − 16n]`, the block without the pads at its end. Section 10 gives every offset. Then:
+
+```
+τ_j = MAC(H_j ‖ M, r_j ‖ s_j)
+σ_j = MAC(H_j ‖ data_j ‖ r_j ‖ τ_j, K_j)
+```
+
+Each key makes one tag only. `s_j` and `K_j` are inside the block, so shard `j`'s file holds only its share of them, which on its own says nothing about them.
+
+**Threat model.** Scramble ran as section 10 says, on a computer the attacker doesn't control, with hardware randomness. After that, the attacker has unlimited computing power. They may know, or have chosen, what was scrambled. They may read any shard file, except the last 80 bytes of the anchor (below). They may change, replace, add, remove or reorder any of the files given to `unscramble`, except the anchor. And they see what `unscramble` reports in each of `q` runs: whether it accepted or refused, which shards it named, and which shards confirmed which rebuild. They don't see inside the computer running `unscramble` while it runs (section 3).
+
+**The anchor.** An anchor is a shard file given to `unscramble` exactly as scramble wrote it, whose last 80 bytes (`r_h`, `τ_h`, `σ_h` and the checksum) the attacker has never seen. Its header and shard bytes may have been seen: they say nothing about `r_h`. In practice, an anchor is a shard you kept yourself, that nobody else has read. `unscramble` doesn't need to know which shard it is, because every shard given must confirm. The last 80 bytes must stay unseen because `τ_h`, `σ_h` and the checksum are all computed from `r_h`, so someone with unlimited computing power who saw any of them, and knew the block, could work `r_h` out.
+
+**Theorem 1 (integrity).** Take ideal randomness, and the attacker above. Let `ℓ = ⌈(33 + L − 16n) / 15⌉`, the number of 15-byte blocks in `H_j ‖ M`, and let `Q` be the number of rebuilds that `unscramble` checks in all the runs in which the anchor is given, at most 1,000 in each run. Then the chance that any of those runs accepts a rebuild whose content, kind, name or label differs from what scramble was given is at most `Q · (ℓ + 1) / 2^127`. With openxor's real randomness, add 2^−63 (see Randomness below).
+
+Why it holds:
+
+1. The anchor is given exactly as scramble wrote it, and `unscramble` refuses unless every file given has the same set ID, flags, `k`, `n` and `L` as the first (section 10). So every rebuild is `L` bytes long, and the label is the anchor's, which is the one scramble wrote.
+2. Which rebuilds `unscramble` makes, and in what order, depends only on the headers, the shard bytes and the order of the files given, and on which files read as damaged, never on the anchor's `r_h`, `τ_h` or `σ_h`. A file's own `r`, `τ` and `σ` matter only through whether it reads as damaged, which with `--skip-damaged` leaves it out, and the anchor, being unchanged, never does. Nothing else it reports depends on the anchor's `r_h` either, until the anchor confirms a wrong rebuild. Until then: the anchor always reads as undamaged, because it is unchanged; it confirms a rebuild `B′` exactly when `M′ = M` and its pad in `B′` gives the same `s` as `s_h`; and its `σ` check, made only after a rebuild with `M′ = M` is accepted, always passes, because the anchor is unchanged and so is its naming key, which is part of `M`.
+3. Take one rebuild `B′` with `M′ ≠ M`. The anchor confirms it only if `h(H_h ‖ M′, r_h) − h(H_h ‖ M, r_h) = s_h − s′_h (mod p)`, where `s′_h` is its pad in `B′`. The left side is a polynomial in `r_h` of degree at most `ℓ` with no constant term. It isn't zero, because different inputs give different polynomials (section 4.2). The right side doesn't depend on `r_h`: the attacker may know it, or even choose it.
+4. Such an equation holds for at most `ℓ` values of `r_h`. `r_h` is uniform on `[0, 2^127)`, except that `p` is read as 0, so 0 is twice as likely as any other value. 0 is a solution only if the right side is 0, and then at most `ℓ − 1` other values are. Either way the chance is at most `(ℓ + 1) / 2^127`.
+5. Fix everything except `r_h`, and imagine the anchor refuses every wrong rebuild. Then the runs, and the rebuilds they check, are fixed: a list of at most `Q` rebuilds. The real runs follow this list until the anchor first confirms a wrong rebuild. So the chance that it ever does is at most the sum over the list of the chance in step 4, which is `Q · (ℓ + 1) / 2^127`.
+6. If the anchor never confirms a wrong rebuild, every rebuild `unscramble` accepts has `M′ = M`. The kind, name and content are read from `M′`, so they are right.
+
+**Theorem 2 (naming).** Suppose `unscramble` accepts a rebuild with `M′ = M`, which Theorem 1 makes all but certain when an anchor is given. Then a file given exactly as scramble wrote it is never named, because `σ_j` covers its first `65 + L` bytes under `K_j`, which the rebuild holds unchanged. A file whose header, shard bytes, `r`, `τ` or `σ` differ from what scramble wrote is named, except with a chance of at most `(ℓ₂ + 2) / 2^127`, where `ℓ₂ = ⌈(65 + L) / 15⌉`, provided the attacker knows nothing about `K_j` except `σ_j`. That is the single-forgery bound of section 4.2, and the proviso holds in a first run if the attacker has seen the shard bytes of fewer than `k` shards and no rebuilt block. Over several runs it isn't proven: what `unscramble` reports depends on the block, naming keys included, so someone who changes shards and watches the results may learn something about them. Naming helps to find a bad shard. Theorem 1, which is what protects the file, doesn't depend on it.
+
+**Theorem 3 (secrecy).** Take ideal randomness. Any `k − 1` shard files of one scramble, everything after their shard bytes included, are within statistical distance `2(k − 1) · 2^−127` of something that is the same for every content that gives the same block length. With openxor's real randomness, add the extractor's distance for every block the scramble read (section 5.4), as for format 2. Why: their shard bytes are `k − 1` shares of `B`, which say nothing about `B` (section 4.3), so the pads `s` and the naming keys `K` stay uniform and unknown. Each `τ_j` is a hash plus the pad `s_j`, and each `σ_j` is a hash plus the second half of `K_j`. A uniform 16-byte value with its top bit cleared and `p` read as 0 is within `2^−127` of uniform modulo `p`, so each of these `2(k − 1)` tags is within `2^−127` of uniform and independent of everything else the files hold. This is why both pads live inside the block. If `s_j` were in shard `j`'s own file, its holder could compute `τ_j − s_j = h(H_j ‖ M, r_j)`, which depends on the content. Theorem 3 is about the shard files alone, not about someone who also sees what `unscramble` reports on shards they changed (see below).
+
+**Randomness.** The theorems assume ideal randomness. openxor's comes from hardware noise, extracted in blocks (section 5.4) of 240 bytes for timing jitter and 496 bytes for a noise instruction or a USB generator, and mixed by XOR with the other sources and the operating system's generator (section 5.5). Theorem 1 needs only the anchor's `r_h` to be uniform and independent of everything else. Scramble reads the own keys `r` last, after `K`, `s` and every coefficient, and `r_h` is 16 bytes, so it comes from at most two blocks of each source. If both of those blocks of one source are each within 2^−64 of uniform given everything else, `r_h` is within `2 · 2^−64 = 2^−63` of ideal, which is what Theorem 1 adds. Theorems 2 and 3 rest on `K`, `s` and the coefficients too, so they add the extractor's distance for every block the scramble read.
+
+This needs more than section 5.4 states. There, each raw block must have its credited min-entropy given everything before it. Here, the raw blocks that `r_h` comes from must have it given every other raw block of every source and the operating system's bytes, including blocks collected after them. Two things make the difference matter. openxor's workers fill blocks at the same time, so the order in which blocks are used isn't the order in which they were collected. And `K`, `s` and the coefficients, which an attacker holding `k` shards can work out, come from the same streams. openxor stops a scramble when a health test fails, rather than dropping the bytes and going on, so shards that exist passed every test. That changes the chance of any event by a factor of at most `1 / (1 − f)`, where `f`, the chance that working randomness fails a test, is tiny (section 5.3). This assumption has been checked only by reading openxor's code.
+
+**Bounds.** The Theorem 1 column is `Q · (ℓ + 1) / 2^127` for one run; the last column adds 2^−63. A 100 MB file here is 100,000,000 bytes. Shard file sizes in brackets are format 2's. Extra randomness is what format 3 needs beyond format 2.
+
+| Case | `L` | Shard file | Extra randomness | `ℓ` | Rebuilds checked | Theorem 1, ideal | With real randomness |
+|---|---|---|---|---|---|---|---|
+| 2 of 2, typed secret, both given | 4,096 | 4,209 bytes (4,161) | 128 bytes | 274 | 1 | 2^−118.9 | about 2^−63 |
+| 3 of 5, 100 MB file, 3 given | 100,663,296 | 100,663,409 bytes (100,663,361) | 320 bytes | 6,710,884 | 1 | 2^−104.3 | about 2^−63 |
+| the same, all 5 given | 100,663,296 | the same | 320 bytes | 6,710,884 | up to 10 | 2^−101.0 | about 2^−63 |
+| the same, at the limit of 1,000 rebuilds | 100,663,296 | the same | 320 bytes | 6,710,884 | 1,000 | 2^−94.4 | about 2^−63 |
+| 128 of 255, typed secret, more than 1,000 combinations | 12,288 | 12,401 bytes (4,161) | 1,056,704 bytes | 550 | 1,000 | 2^−107.9 | about 2^−63 |
+
+For several runs, `Q` adds up over all of them: 1,000 runs at the limit in the 100 MB case give 2^−84.4 ideally, still far below 2^−63. Other costs: when the block length `L` is the same as in format 2, every shard file is 48 bytes longer than in format 2, and scramble needs `64n` more random bytes, which takes a moment, so the long wait for hardware randomness for big files doesn't change. The `48n` bytes of naming keys and check pads can make `L` longer than in format 2, as in the last row of the table. Then each shard file is also longer by that much, and scramble needs `k − 1` more random bytes for each extra byte of `L`. A typed secret fits in a 4,096-byte block if it is at most `4,086 − 48n` bytes, which is 3,990 with two shards and 3,846 with five, and from 86 shards on even an empty secret needs a bigger block. The extra work is two MACs for each shard at scramble, one of the block and one of the shard file, and at `unscramble` one MAC for each file given for each rebuild, plus one for each file to name. Section 10 gives measured times for scramble and unscramble, these checks included.
+
+**Why an anchor is needed.** Suppose the attacker has read every shard you give and has the shard bytes of `k` of them. Then they know the whole block and every `r_j` and `τ_j`. With that, they can make a different file that every one of those shards confirms, or simply make a complete new set of shards with the same set ID. No `unscramble` that keeps no secret of its own can tell such shards from real ones. So no shard format can do without a shard the attacker hasn't read. Format 3 needs just one, and doesn't need to be told which.
+
+**What format 3 does not protect:**
+
+- **No anchor.** If every shard you give was read by the attacker or came from them, nothing protects the rebuilt file.
+- **Refusals.** One made-up or changed shard can be enough to make `unscramble` refuse: it never guesses which shard is bad. A changed shard doesn't always cause a refusal: if every shard given still confirms a rebuild, `unscramble` accepts it, and names any shard whose naming check fails (Theorem 2). With an anchor it never accepts a wrong file, but it may not rebuild the right one. Try other shards if you have them, and keep in any shard nobody else could have read.
+- **A changed anchor.** Theorem 1 doesn't cover an anchor that was changed. Such a change does show: the anchor's checksum covers `r_h` and `τ_h`, which whoever changed it never saw, so it reads as damaged, and `unscramble` refuses damaged shards unless told otherwise. That step rests on SHA-256, not on a proof. With `--skip-damaged` the damaged anchor is left out, and the check rests on the other shards.
+- **An older set.** Given only shards of an older scramble, `unscramble` rebuilds the older file. Shards of different scrambles are refused together, so giving one current shard prevents this.
+- **Whoever runs `unscramble`.** The computer that rebuilds sees the block, every `K` and `s`, and every shard given. Anyone who sees all that can make shards that later pass for those shards.
+- **Standard randomness.** Shards labelled "standard randomness" have no proven integrity, just as they have no proven secrecy: someone who can solve for the generator's seed knows every `r`.
+- **Many combinations.** `unscramble` tries at most 1,000. With many bad shards early in the list, it may give up although enough good ones were given. It still never accepts a wrong file because of this. Putting the shards you trust most first helps.
+- **Naming over several runs, or when the attacker knows the block.** Theorem 2 covers one run, against an attacker who doesn't know `K_j`. Otherwise a changed shard may go unnamed, though the rebuilt file is still right by Theorem 1.
+- **Secrecy from someone watching `unscramble`.** Someone who changes shards and sees whether `unscramble` accepts them, or which shards confirm which rebuild, can learn a little about the file from each run. Format 2 had the same limit.
+- **Anything section 3 leaves out,** such as a compromised computer.
+
+**For outside review.** These are the claims an outside cryptographer should check before format 3 is released:
+
+1. **The bound.** For `r_h` uniform on `[0, 2^127)` with `p` read as 0, and rebuilds that don't depend on `r_h`, the anchor's check of any `M′ ≠ M` passes with chance at most `(ℓ + 1) / 2^127`, even though the attacker controls the pad `s′_h`. And section 4.2's bounds: `(L + 1) / 2^127` for a hash difference, and `(L + 2) / 2^127` for one forgery after seeing one tag, when both `r` and `s` read `p` as 0.
+2. **Nothing depends on `r_h`.** Which rebuilds are tried, their order, and everything `unscramble` reports before the anchor first confirms a wrong rebuild, depend on no `r`, `τ` or `σ` of the anchor. Stopping at the first accepted rebuild leaks nothing more.
+3. **Many runs.** Over all runs together, the chance is at most `Q · (ℓ + 1) / 2^127` (step 5 above).
+4. **Secrecy.** Any `k − 1` whole shard files are within `2(k − 1) · 2^−127` of independent of the content, with both pads inside the block, and a variant with the pad in the shard's own file would leak.
+5. **Naming.** After an accepted rebuild with `M′ = M`, an unchanged file always passes its `σ` check, and in one run a changed one passes with chance at most `(ℓ₂ + 2) / 2^127` when `K_j` is unknown. What can be said over many runs.
+6. **Randomness.** That the anchor's `r_h` is within 2^−63 of ideal under the assumption above, given openxor's parallel workers, its health tests that stop a scramble, and XOR mixing; and whether the assumption is reasonable.
+7. **The anchor.** That no `unscramble` that keeps no secret of its own can do without a shard the attacker hasn't seen. And whether the anchor can safely be allowed to have been changed, for example in its header or shard bytes, without resting on SHA-256. Leaving `r` and `τ` out of what `σ` and the checksum cover would be one way to try.
+8. **Encoding.** That the encoding of section 4.2 gives different byte strings different polynomials, also when their lengths differ.
+9. **Implementation.** That every file given is checked, damaged files are refused unless `--skip-damaged` is given, no `r`, `τ`, `σ`, `K`, `s` or rebuilt block is ever shown or logged, comparisons take the same time whatever the bytes, the Python checker is independent of the Go code, and what the command line and this paper say matches the theorems.
 
 ## 5. Randomness
 
-The one-time pad is only as good as its randomness. A pad made by stretching a short seed with a deterministic generator is not a one-time pad: an attacker who can solve for the seed, which a fast P = NP algorithm could do given some known plaintext, recovers the whole pad. Every operating system's standard generator (`getrandom` on Linux, `BCryptGenRandom` on Windows, `SecRandomCopyBytes` on macOS) works this way. So openxor makes every pad byte, and every random coefficient of a shard (section 10), from physical noise that was never computed from anything, and uses the standard generator only as a backstop.
+The one-time pad is only as good as its randomness. A pad made by stretching a short seed with a deterministic generator is not a one-time pad: an attacker who can solve for the seed, which a fast P = NP algorithm could do given some known plaintext, recovers the whole pad. Every operating system's standard generator (`getrandom` on Linux, `BCryptGenRandom` on Windows, `SecRandomCopyBytes` on macOS) works this way. So openxor makes every pad byte, and every random byte of a set of shards (section 10), from physical noise that was never computed from anything, and uses the standard generator only as a backstop.
 
 ### 5.1 Sources
 
@@ -197,6 +276,7 @@ A pad, or a set of shards, made with hardware randomness is P = NP-proof if all 
 - **For the noise instruction,** the processor vendor's design and manufacture. A subverted instruction could pass every test, which is why its output is always mixed in and never used alone.
 - **For a USB generator,** the device.
 - **The extractor's seed is independent of the noise.**
+- **For shard format 3's check that shards weren't changed,** also the stronger form of the first point that section 4.4 gives: the blocks a shard's own key comes from have their min-entropy given every other block, not only the ones before them.
 - **openxor does what this section says.** It is open source and builds reproducibly (section 13).
 
 Not needed: the secrecy of the operating system's generator, any hash function, or any unproven mathematical problem. `openxor selftest` lists each source on the computer, whether it passed the health tests, its measured estimate and its speed.
@@ -377,19 +457,26 @@ Without the vault key nothing in the vault can be decrypted. `--practice` perfor
 - **By default** it makes two shards and both are required. Each shard on its own is uniformly random.
 - **`--shards n --required k`** makes `n` shards, any `k` of which rebuild the file (k-of-n threshold sharing, section 4.3). For example, `--shards 3 --required 2` gives a spare so that losing one place is not fatal, and `--shards 5 --required 3` gives five people one shard each.
 
-**The shared block.** What is shared is not the bare file but a block that also holds its kind and name, so neither shows in a shard:
+**Shard format 3.** This section specifies shard format 3, which openxor writes and reads. It replaces format 2, which the end of this section describes briefly, with the reason it was replaced. Section 4.4 gives the security argument for format 3, which nobody outside the project has reviewed yet.
 
-| Field | Size | Contents |
+**Notation.** `a ‖ b` is `a` followed by `b`, and `B[i : j]` is bytes `i` to `j − 1` of `B`. Numbers stored in several bytes are little-endian. `MAC(X, key)` is the one-time MAC of section 4.2 of the byte string `X`, under a 32-byte key whose first 16 bytes give `r` and last 16 give `s`, each read with its top bit cleared and with `p` read as 0. Clearing the top bit of a 16-byte value sets bit 7 of its last byte to 0, so that, read as a little-endian number, it is below 2^127.
+
+**The shared block.** What is shared is not the bare file but a block that also holds its kind and name, so neither shows in a shard, and a naming key and a check pad for each of the `n` shards:
+
+| Offset | Size | Contents |
 |---|---|---|
-| kind | 1 | `0x01` a file, `0x02` a folder (its tar archive), `0x03` typed text |
-| name length | 1 | `m`; 0 for typed text |
-| name | m | the original file or folder name, UTF-8 |
-| content length | 8 | `c`, little-endian |
-| content | c | the file, the folder's tar archive or the typed text |
-| zero bytes | | up to `L − 32` |
-| fingerprint | 32 | SHA-256 of everything before it |
+| 0 | 1 | kind: `0x01` a file, `0x02` a folder (its tar archive), `0x03` typed text |
+| 1 | 1 | name length `m`; 0 for typed text |
+| 2 | `m` | the original file or folder name, UTF-8 |
+| `2 + m` | 8 | content length `c` |
+| `10 + m` | `c` | the file, the folder's tar archive or the typed text |
+| `10 + m + c` | `L − 48n − 10 − m − c` | zero bytes |
+| `L − 48n` | `32n` | naming keys `K_1 … K_n`, 32 bytes each, as they were read |
+| `L − 16n` | `16n` | check pads `s_1 … s_n`, 16 bytes each, each with its top bit cleared |
 
-The block's length `L` is the length of its fields, `42 + m + c` bytes, rounded up with Padmé (Nikitin et al. 2019), then to a multiple of 16, and is at least 4096 bytes. So a shard's size shows only roughly how big the file is, and every secret shorter than about 4 KB gives shards of the same size.
+The block's length `L` is the length of its fields, `10 + m + c + 48n` bytes, rounded up with Padmé (Nikitin et al. 2019), then to a multiple of 16, and is at least 4096 bytes. Padmé rounds a length `x` of 2 or more like this: with `E = ⌊log2 x⌋` and `S = ⌊log2 E⌋ + 1`, if `E` is more than `S` it rounds `x` up to a multiple of `2^(E − S)`, and otherwise it leaves `x` as it is. So a shard's size shows only roughly how big the file is, and every secret of at most `4,086 − 48n` bytes (3,990 with two shards) gives shards of the same size.
+
+**Keys and pads.** Shard number `j`, from 1 to `n`, has a naming key `K_j = B[L − 48n + 32(j − 1) : L − 48n + 32j]` and a check pad `s_j = B[L − 16n + 16(j − 1) : L − 16n + 16j]`, found from the number in its header. `M = B[0 : L − 16n]` is the block without the pads; it includes the naming keys. No shard file holds any `K_j` or `s_j` itself, only its share of them.
 
 **Sharing.** Each byte of the block is shared on its own (section 4.3). Byte `b` of shard number `x`, from 1 to `n`, is
 
@@ -397,36 +484,135 @@ The block's length `L` is the length of its fields, `42 + m + c` bytes, rounded 
 block[b] + c1[b]·x + c2[b]·x^2 + … + c(k−1)[b]·x^(k−1)
 ```
 
-in GF(2^8), where addition is XOR and `cj[b]` is a random coefficient. So the shards take `(k − 1) · L` random bytes in all. openxor reads them 65,536 bytes of the block at a time: for a chunk of `w` bytes, first the `w` coefficients of `x`, one for each byte of the chunk in order, then the `w` coefficients of `x^2`, and so on. The order matters only for reproducing the test vectors (appendix A.4).
+in GF(2^8), where addition is XOR and `cj[b]` is a random coefficient. These coefficients are `(k − 1) · L` random bytes in all. openxor reads them 65,536 bytes of the block at a time: for a chunk of `w` bytes, first the `w` coefficients of `x`, one for each byte of the chunk in order, then the `w` coefficients of `x^2`, and so on. The order matters only for reproducing the test vectors (appendix A.4). This is format 2's sharing, unchanged.
 
-**Shard files.** Each shard file holds a readable header, the shard's `L` bytes, and a SHA-256 checksum of everything before it, which catches accidental damage:
+**The arithmetic.** GF(2^8) is the bytes, with XOR as addition, and multiplication of bytes as polynomials whose coefficient of `x^i` is bit `i`, modulo `x^8 + x^4 + x^3 + x + 1`, the polynomial AES uses. For example, `d1·02 = b9`. To rebuild from `k` shards with different numbers `x_1 … x_k` and bytes `y_1 … y_k`, each byte of the block is the value at 0 of the polynomial through those points: the sum over `i` of `y_i[b] · w_i`, where `w_i` is the product, over every `m` other than `i`, of `x_m / (x_m + x_i)`. Division is multiplication by the inverse, and in GF(2^8) subtraction is XOR, the same as addition.
 
-| Field | Size | Contents |
-|---|---|---|
-| magic | 4 | `OXS1` |
-| version | 1 | `0x02` |
-| flags | 1 | bit 0: made from hardware randomness; the other bits are 0 |
-| k | 1 | how many shards rebuild the file |
-| n | 1 | how many shards were made |
-| number | 1 | this shard's number, 1 to `n` |
-| set ID | 16 | random, the same in every shard of one scramble |
-| length | 8 | `L`, little-endian |
-| shard bytes | L | |
-| checksum | 32 | SHA-256 of everything before it |
+**The order randomness is read in.** Scramble reads `Need(secret, k, n) = (k − 1) · L + 64n` random bytes, in this order:
 
-The original name and kind are not in the header. Format version 1, from before the first release, had no flags byte, and openxor no longer reads it. Shard files are named like `taxes.pdf.shard-1-of-3.oxs`, with a very long name shortened to fit, and can be renamed freely.
+1. the naming keys `K_1 … K_n`, `32n` bytes, stored in the block as they are read;
+2. the check pads `s_1 … s_n`, `16n` bytes, with the top bit of each cleared before it is stored;
+3. the sharing coefficients, `(k − 1) · L` bytes, in the order given under Sharing;
+4. last, the own keys `r_1 … r_n`, `16n` bytes, with the top bit of each cleared.
 
-Shards from different sets are refused. `unscramble` checks the fingerprint, so it knows whether the shards it was given fit together; given spare shards, it rebuilds without any that don't fit with the shards it rebuilt from, and names them as not fitting. Before finishing, `scramble` checks that every combination of `k` shards rebuilds the file. When there are at most 1,000 combinations, it rebuilds the file in memory from each one and compares it with the original. When there are more, it rebuilds from shards 1 to `k`, compares that with the original, and checks that each of the other shards lies on the same polynomials. Then all `n` shards lie on one set of polynomials whose value at 0 is the file, so every combination of `k` shards rebuilds it. It then reads each saved shard back to check it. `scramble` never overwrites a file and never deletes the original. `unscramble` never overwrites anything, and restores a folder only after checking that no entry is a link or device or would reach outside the folder.
+Reading the own keys last puts them after everything that someone holding `k` shards could work out (section 4.4). `Need` refuses, as scramble does, unless `2 ≤ k ≤ n ≤ 255` and the kind and name are valid (step 1 below). The set ID doesn't come from these bytes but from the operating system's generator (see Randomness below).
 
-**Randomness.** The coefficients are made the same way as pads (section 5): from every hardware source that passes its start-up check, extracted, and mixed with the operating system's generator, all through the health tests. The set ID is in every header for anyone to see, so it comes from the operating system's generator alone. With no hardware source, `scramble` makes nothing unless the user adds `--standard-randomness`, and the menu asks (section 5.6). Shards made from the standard randomness alone are not P = NP-proof: the generator stretches a short seed, and every block has bytes that can be guessed, such as its kind and its length, so a fast P = NP method with `k − 1` shards could solve for the seed and rebuild the file.
+**Shard files.** Each shard file holds a readable header, the shard's `L` bytes, three 16-byte values that check it, and a SHA-256 checksum, `113 + L` bytes in all:
 
-Making `(k − 1) · L` random bytes takes as long as making that much pad. A typed secret or a small file needs 4 KB for each required shard but one, which takes a moment after the start-up check, so openxor doesn't time the sources for up to 16 KB. For more, it times them together for about a second, as `generate` does, says how long the shards will take if that is more than a few seconds, and shows its progress. The computers openxor is tested on make roughly 10 to 130 KB of hardware randomness a second, less while they are busy, so with `k = 2` a 1 MB file takes about 10 seconds to 2 minutes, and a 100 MB file about 15 minutes to 3 hours; each further required shard adds the same again. When it would take more than 10 minutes, the menu offers to wait, to use the standard randomness instead, labelled as below, or to make nothing; the command line says how long and goes on. If a health test fails, a source stops sending, or the user presses Ctrl-C, `scramble` stops, removes any shard it had already saved, and says that no shard files were saved and the original is untouched.
+| Offset | Size | Field | Contents |
+|---|---|---|---|
+| 0 | 4 | magic | `OXS1` |
+| 4 | 1 | version | `0x03` |
+| 5 | 1 | flags | bit 0: made from hardware randomness; the other bits are 0 |
+| 6 | 1 | `k` | how many shards rebuild the file |
+| 7 | 1 | `n` | how many shards were made |
+| 8 | 1 | number | this shard's number `j`, 1 to `n` |
+| 9 | 16 | set ID | random, the same in every shard of one scramble |
+| 25 | 8 | length | `L` |
+| 33 | `L` | shard bytes | `data_j`, the block shared at `x = j` |
+| `33 + L` | 16 | own key | `r_j`: random, top bit cleared, in this file and nowhere else |
+| `49 + L` | 16 | own check | `τ_j = MAC(H_j ‖ M, r_j ‖ s_j)` |
+| `65 + L` | 16 | naming check | `σ_j = MAC(H_j ‖ data_j ‖ r_j ‖ τ_j, K_j)` |
+| `81 + L` | 32 | checksum | SHA-256 of everything before it |
 
-**The label.** The flags byte of every shard says whether hardware randomness made it: openxor sets it only if every coefficient byte included a hardware source. `unscramble` shows it as "made from hardware randomness: P = NP-proof" or "standard randomness: not P = NP-proof", and refuses shards of one set whose labels disagree, as changed after they were made. Whoever holds a shard can change its label and compute the checksum again, so the label is information for whoever rebuilds the file, not protection.
+`H_j` is the header: the file's first 33 bytes, exactly as written. So the own check covers the header followed by `M`, `33 + L − 16n` bytes, under the key `r_j ‖ s_j`. The naming check covers the file's first `65 + L` bytes, which are the header, the shard bytes, `r_j` and `τ_j`, under the key `K_j`. Each key makes one tag only. The checksum catches accidental damage. It doesn't stop deliberate changes, because anyone can compute it again. The original name and kind are not in the header. Shard files are named like `taxes.pdf.shard-1-of-3.oxs`, with a very long name shortened to fit, and can be renamed freely.
+
+**Scramble, step by step.**
+
+1. Check that `2 ≤ k ≤ n ≤ 255`, and check the kind and name: typed text has no name, and a file or folder name is 1 to 255 bytes of UTF-8, not `.` or `..`, with no `/`, `\` or control character (U+0000 to U+001F or U+007F to U+009F). Work out `L`.
+2. Read the 16-byte set ID from the operating system's generator.
+3. Read the naming keys and the check pads, clear the top bit of each pad, and lay out the block `B`.
+4. Share `B`, reading the coefficients, to give each shard its `L` bytes.
+5. Read the own keys, and clear the top bit of each.
+6. For each `j` from 1 to `n`, write the header `H_j`, then compute `τ_j`, then `σ_j`, then the checksum.
+7. Check the work. First, as in format 2: when there are at most 1,000 combinations of `k` shards, rebuild `B` in memory from each one and compare it with the original; when there are more, rebuild from shards 1 to `k`, compare, and check that each of the other shards lies on the same polynomials, so that every combination rebuilds `B`. Then unscramble all `n` files in memory, in the order 1 to `n`, as below: it must accept the first rebuild, name no shard and give back the secret exactly. If anything differs, make no shards: it means a bug or faulty memory.
+8. Save each file, never overwriting one, then read each back and compare it with what was written.
+9. Clear the block, the naming keys, the check pads, the own keys, the coefficients and every `τ` and `σ` from memory.
+
+If reading the randomness fails at any point, scramble makes no shards. `scramble` never deletes the original.
+
+**Reading a shard file.** `unscramble` refuses a file in the first of these cases that applies:
+
+1. It has fewer than 4 bytes, or its first 4 aren't `OXS1`: it isn't a shard.
+2. It has fewer than 33 bytes: it is damaged.
+3. Its version byte, at offset 4, isn't 3: it is in another version. Versions 1 and 2 came from test versions of openxor, before its first release.
+4. Any of these makes it damaged: its length isn't exactly `113 + L`, compared without overflow, since the length field can hold up to 2^64 − 1; its checksum doesn't match; a flag other than bit 0 is set; `k`, `n` and the number don't satisfy `2 ≤ k ≤ n ≤ 255` and `1 ≤ number ≤ n`; `L` is less than 4096, isn't a multiple of 16, or is less than `10 + 48n`; or the top bit of `r` is set.
+
+So, for a file that passes, writing its header again from its fields gives back exactly the 33 bytes given.
+
+**Unscramble, step by step.** Positions count from 0, in the order the files are given, damaged ones included, and every position below means this.
+
+1. Read every file as above. If any isn't a shard, or is in another version, refuse with that, for the first such file, whatever damaged files come before it.
+2. If any file is damaged, refuse, naming every damaged file. With `--skip-damaged`, leave the damaged files out instead, and say that the check then rests on the other files only. From here on, "the files" means the ones not left out. If none is left, refuse: too few shards.
+3. Check the files in order, one at a time, each against the first. If one's set ID differs from the first file's, refuse: shards of different scrambles, with the positions of the first file and of that one. Otherwise, if its flags, `k`, `n` or `L` differ from the first file's, refuse: a conflict, with the same two positions and the first of flags, `k`, `n` and length that differs.
+4. A file whose first `33 + L` bytes, its header and shard bytes, are the same as those of an earlier one of the files, not one left out, is a repeat of it. The other files are the candidates. Repeats are not rebuilt from, but they are checked in steps 6 and 7 like every other file.
+5. If the candidates hold fewer than `k` different numbers, refuse: too few shards, with `k`, `n` and how many different numbers they hold.
+6. Try combinations of `k` candidates with `k` different numbers, in the order below, at most 1,000. For each, rebuild `B′` from their numbers and shard bytes as The arithmetic above says, and let `M′ = B′[0 : L − 16n]`. Each file `g`, repeats included, confirms `B′` if `MAC(H_g ‖ M′, r_g ‖ s′_j)` equals its `τ_g`, where `j` is `g`'s number, `s′_j` is the check pad for `j` in `B′`, and `H_g`, `r_g` and `τ_g` are `g`'s own. The MAC reads `s′_j` with its top bit cleared, as it reads every key, so a rebuild isn't refused because that bit is set. Check every file for every rebuild. Accept the first rebuild that every file confirms.
+7. If a rebuild is accepted, read the kind, name and content from `M′`. Refuse with a format error if the kind isn't 1, 2 or 3, typed text has a name, a file or folder name isn't valid (step 1 of scramble), `10 + m + c` is more than `L − 48n`, or any byte from `10 + m + c` up to `L − 48n` isn't 0. Otherwise, name every file `g`, repeats included, whose `σ_g` isn't the MAC of the first `65 + L` bytes of `g` under `K′_j`, the naming key for `g`'s number in `B′`. Return the secret, the positions of the `k` files rebuilt from, the positions named, how many rebuilds were tried, and how many combinations there are.
+8. If no rebuild is accepted, refuse. If no file confirmed any rebuild that was tried, it is a mismatch. Otherwise it is a disagreement, which lists, for each of the first 4 rebuilds tried that at least one file confirmed, the positions it was rebuilt from, the positions that confirmed it and the positions that didn't. Both report how many rebuilds were tried and how many combinations there are.
+9. Clear every rebuilt block, every key and pad, and every `r`, `τ` and `σ` from memory. Never show or log any of them, or any digest of a rebuilt block.
+
+Nothing else names a file: format 3 doesn't name shards as "not fitting". Every comparison of tags, checksums and shard bytes takes the same time whatever the bytes. `unscramble` never overwrites anything, and restores a folder only after checking that no entry is a link or device or would reach outside the folder.
+
+**The order of combinations.** Write each combination as the positions of its `k` files, in increasing order. Combination A comes before combination B when, at the last place where they differ, A has the smaller position. So the first combination is made of the first `k` candidates. Then come all those whose last file is the next candidate, then all those whose last file is the one after that, and so on; among combinations with the same last file, the same rule orders the rest. For example, with four candidates at positions 0 to 3 and `k = 2`, the order is 0 and 1; 0 and 2; 1 and 2; 0 and 3; 1 and 3; 2 and 3. A combination with two files of the same number is skipped and not counted. The order depends only on positions and numbers, never on what the files hold. Every combination of earlier files is tried before any that uses a later one, so putting the shards you trust most first helps. The number of combinations is counted the same way, and given as 1,001 when there are more than 1,000.
+
+**Refusals.** Each refusal reports this:
+
+| Refusal | Step | Reports | `error` in the test vectors |
+|---|---|---|---|
+| not a shard | 1 | the position of the first such file | `not_shard` |
+| another version | 1 | the position of the first such file, and its version | `version` |
+| damaged | 2 | the positions of every damaged file | `damaged` |
+| different scrambles | 3 | the positions of the first file and of the first that differs | `mixed` |
+| conflict | 3 | the same two positions, and which field: flags, `k`, `n` or length | `conflict` |
+| too few shards | 2 or 5 | `k`, `n` and how many different numbers the candidates hold, all 0 when no file is left | `too_few` |
+| mismatch | 8 | how many rebuilds were tried, and how many combinations there are | `mismatch` |
+| disagreement | 8 | the same, and up to 4 rebuilds, each with the files it was rebuilt from, who confirmed it and who didn't | `disagree` |
+| format | 7 | nothing more | `format` |
+
+**What unscramble says.** Format 3's command says these things, in these words or plainer ones. It never claims more, and never shows a digest of a rebuilt block:
+
+- **When it rebuilds,** for example: "✓ Rebuilt taxes.pdf from 3 shards and saved it as taxes.pdf. All 5 shards you gave confirm it, each with its own one-time check. If at least one of them reached you without anyone else reading it, such as one you kept yourself, this is what was scrambled. The chance that it isn't is far too small to matter (white paper section 4.4)." For shards labelled standard randomness, the last two sentences are instead: "If at least one of them reached you without anyone else reading it, such as one you kept yourself, this is what was scrambled, unless someone can work out the standard randomness the shards were made from, as a fast P = NP method might (white paper section 4.4)." Then come the lines for any shard it names (below), and then the label, as format 2 shows it.
+- **For a damaged shard it left out with `--skip-damaged`:** "Left out taxes.pdf.shard-2-of-5.oxs: it is damaged. The check now rests on the other shards only, so trust the result only if one of them reached you without anyone else reading it."
+- **For each shard it names,** after saying what confirms the rebuild: "taxes.pdf.shard-4-of-5.oxs confirmed the rebuilt file, like every shard you gave, but it fails a second check, whose key is inside the rebuilt file. So if at least one of the shards you gave reached you without anyone else reading it, this shard isn't exactly as scramble made it, but the change didn't affect the rebuilt file." For a typed secret or a folder, it says "the rebuilt secret" or "the rebuilt folder" instead of "the rebuilt file". With `--skip-damaged`, it says "every undamaged shard you gave" and "the undamaged shards you gave". For shards labelled standard randomness, it adds at the end: "unless someone can work out the standard randomness the shards were made from". The condition is needed because naming is proven only for a rebuild that is right (Theorem 2), which Theorem 1 gives only with an anchor.
+- **For a damaged shard, without `--skip-damaged`:** "taxes.pdf.shard-2-of-5.oxs is damaged: its checksum doesn't match its contents, or it holds values no shard can have. openxor won't rebuild while a damaged shard is given, because it might be the shard the check rests on. To rebuild from the other shards anyway, add --skip-damaged." It names every damaged shard.
+- **For a disagreement:** "No rebuild is confirmed by every shard you gave." Then, for each rebuild listed, the shards it was rebuilt from, the shards that confirmed it and those that didn't, by file name; if it lists 4, it adds "openxor lists at most 4 of these." Then: "At least one shard was made up or changed, and openxor can't tell which. Shards that agree with each other aren't necessarily honest. Don't leave shards out just to make this message go away. If you try again without some, keep in any shard that nobody else could have read: the check rests on it." If it stopped at 1,000 rebuilds, it adds: "openxor tried 1,000 of the more than 1,000 ways to combine them."
+- **For a mismatch:** "No shard you gave confirms any file openxor rebuilt from them, so at least one shard was made up or changed, or they don't belong together. If you have other shards from the same scramble, try those." If it stopped at 1,000 rebuilds, it adds: "openxor tried 1,000 of the more than 1,000 ways to combine them."
+- **For a version 1 or version 2 shard:** "taxes.pdf.shard-1-of-3.oxs was made by a test version of openxor from before its first release, in a shard format this version can't read. Unscramble it with the openxor that made it, then scramble it again."
+- **For too few shards:** "This needs 3 shards; you gave 2. It was scrambled into 5 shards, and any 3 of them rebuild it." If some shards given were left out as damaged, or share a number, it says "you gave 2 that can be used". If a number was given more than once, it adds: "A shard number given more than once counts once." If `--skip-damaged` leaves out every shard given: "Every shard you gave is damaged, so there is nothing to rebuild from."
+- **For shards of different scrambles:** "taxes.pdf.shard-1-of-3.oxs and notes.txt.shard-2-of-2.oxs come from different scrambles, so they can't be combined; give shards from one scramble only."
+- **For a conflict:** "taxes.pdf.shard-1-of-3.oxs and taxes.pdf.shard-2-of-3.oxs say they come from the same scramble but disagree about how many shards it takes to rebuild it, so at least one of them was changed after it was made. If you try again without one of them, keep in any shard that nobody else could have read: the check rests on it." For the other fields, it says "whether hardware randomness made them", "how many shards were made" or "how long the shards are".
+- **For a format error:** "Every shard you gave confirms what openxor rebuilt, but it isn't in openxor's format, so openxor won't restore it."
+- **For a file that isn't a shard:** "notes.txt isn't an openxor shard."
+- **For a shard of a newer version:** "taxes.pdf.shard-1-of-3.oxs was made by a newer version of openxor; use the latest openxor to unscramble it."
+
+**In the menu.** The menu's unscramble follows the same steps. It asks for shards one or several at a time. Once the shards given hold enough different numbers to rebuild, it says so, and asks for a shard you kept yourself if you haven't given it yet, because the check rests on it. It rebuilds when you press Enter on an empty line, or once you have given a shard of every number. It may ignore a file given only if every byte of it is the same as a file already given, because two files with the same header and shard bytes can differ in their own key and checks, and ignoring the wrong one could leave the anchor out. It never quietly leaves out a damaged file, a file from a different scramble, a file that isn't a shard or one in another version: it refuses, as the command does, or, for a damaged file, asks whether to go on without it, which then works like `--skip-damaged`.
+
+**What scramble says.** After saving the shards, scramble, on the command line and in the menu, also says: "Keep at least one shard where nobody else can read it, such as with you. Give it to unscramble with the others: the check that the file wasn't changed rests on it."
+
+**Randomness.** All of scramble's random bytes, the naming keys, the check pads, the coefficients and the own keys, are made the same way as pads (section 5): from every hardware source that passes its start-up check, extracted, and mixed with the operating system's generator, all through the health tests. The set ID is in every header for anyone to see, so it comes from the operating system's generator alone. With no hardware source, `scramble` makes nothing unless the user adds `--standard-randomness`, and the menu asks (section 5.6). Shards made from the standard randomness alone are not P = NP-proof: the generator stretches a short seed, and every block has bytes that can be guessed, such as its kind and its length, so a fast P = NP method with `k − 1` shards could solve for the seed and rebuild the file. Such a method could also work out every own key, so the checks of such shards have no proven strength either.
+
+Making `(k − 1) · L + 64n` random bytes takes as long as making that much pad. A typed secret or a small file needs 4 KB for each required shard but one, plus 64 bytes for each shard, which takes a moment after the start-up check, so openxor doesn't time the sources for up to 16 KB. For more, it times them together for about a second, as `generate` does, says how long the shards will take if that is more than a few seconds, and shows its progress. The computers openxor is tested on make roughly 10 to 130 KB of hardware randomness a second, less while they are busy, so with `k = 2` a 1 MB file takes about 10 seconds to 2 minutes, and a 100 MB file about 15 minutes to 3 hours; each further required shard adds the same again. When it would take more than 10 minutes, the menu offers to wait, to use the standard randomness instead, labelled as below, or to make nothing; the command line says how long and goes on. If a health test fails, a source stops sending, or the user presses Ctrl-C, `scramble` stops, removes any shard it had already saved, and says that no shard files were saved and the original is untouched.
+
+**How long the rest takes.** Apart from making the randomness, scramble and unscramble took less than 2 seconds for a 16 MB file on each machine measured. These times were measured once each on one of openxor's test machines, a GitHub Actions Linux runner with an Intel Xeon 6975P-C processor and 4 threads, on a file of 16,000,000 bytes held in memory. They used the operating system's generator, so they leave out making hardware randomness, and they leave out reading and writing files. Scramble's times include its own check (step 7). A MB here is 1,000,000 bytes.
+
+| Command | Shards | Time | Speed |
+|---|---|---|---|
+| `scramble` | 2, both required | 0.355 s | 45.1 MB/s |
+| `scramble` | 5, any 3 required | 1.262 s | 12.7 MB/s |
+| `unscramble` | both of the 2 given | 0.122 s | 131.2 MB/s |
+| `unscramble` | 3 of the 5 given | 0.179 s | 89.6 MB/s |
+| `unscramble` | all 5 given | 0.267 s | 59.8 MB/s |
+
+Two other runs of the same code, in the same order, took 0.380, 1.531, 0.123, 0.184 and 0.275 seconds on a runner with an AMD EPYC 9V74 processor, and 0.481, 1.824, 0.146, 0.217 and 0.320 seconds on one with an AMD EPYC 7763. A run of `unscramble` that reaches the limit of 1,000 rebuilds wasn't timed. Every file given checks every rebuild, so such a run does up to about 1,000 times the work of one rebuild.
+
+**The label.** The flags byte of every shard says whether hardware randomness made it: openxor sets it only if every random byte included a hardware source. `unscramble` shows it as "made from hardware randomness: P = NP-proof" or "standard randomness: not P = NP-proof", and refuses shards of one set whose labels disagree. In format 3 the label is in the header, which each shard's own check covers, so with an anchor (section 4.4) a changed label makes `unscramble` refuse. The label still says only what scramble was told about its randomness, because scramble can't tell hardware randomness from any other. In format 2, whoever holds a shard can change its label and compute the checksum again.
 
 Making a new version of a file always uses fresh randomness. Reusing a sharing polynomial for two versions would reveal how they differ.
 
-**Changed shards.** The fingerprint shows only that the shards fit together, not that nobody holding shards changed them. It has no secret in it, so whoever chooses new content for the block can compute a matching fingerprint too. Issue 16 showed two weaknesses of shard format 2. First, when `k` is at least 3 and there are at least two spare shards (`n` is at least `k + 2`), holders of `k − 1` shards who know nothing about the file can make `unscramble` rebuild a file of their choosing. `unscramble` can then name honest shards as the ones that don't fit. Second, a single holder who knows or guesses the content can change it, with any `k` and `n`, including the default of two shards with both required. Both are about changing what is rebuilt, not about reading the file. A fix, a new shard format, is being designed; see open question 1.
+**Format 2, and why it was replaced.** Format 2 is what openxor wrote before format 3. Its header is the same, with version `0x02`. Its block ends with a 32-byte SHA-256 fingerprint of the rest instead of naming keys and check pads, so its fields take `42 + m + c` bytes. Its files have nothing between the shard bytes and the checksum, so they are `65 + L` bytes long. Its `unscramble` accepts the first combination whose rebuild matches the fingerprint, and names any other shard given that doesn't lie on the same polynomials as not fitting. The fingerprint shows only that shards fit together. It has no secret in it, so whoever controls what a rebuild gives can compute a matching one. As reported in issue 16, when `k` is at least 3 and there are at least two spare shards (`n` is at least `k + 2`), holders of `k − 1` shards who know nothing about the file can make format 2 rebuild a file of their choosing, and name honest shards as the ones that don't fit. And a single holder who knows or guesses the content can change it, with any `k` and `n`, including the default of two shards with both required. Format 3 replaces the fingerprint with checks that rest on keys the people holding other shards never see (section 4.4). It refuses format 2 shards, as format 2 refuses format 1, which had no flags byte. [Draft 0.4.1](https://github.com/orlyjamie/openxor/blob/a9140b3af1ce785fd12cc13ba9a7a998d943e1f6/docs/whitepaper.md) of this paper describes format 2 byte for byte.
+
+**Possible future work.** A `--trust FILE` option could accept a rebuild that the shards you name as trusted confirm, even if other shards don't, and refuse if two trusted shards disagree. Format 3 doesn't offer it for now: it refuses whenever any shard given fails its check (open question 1).
 
 **No single-file password mode.** openxor does not offer a password-only way to protect a file in one output. A password holds a few dozen bytes of secret; a file holds far more. Information-theoretic secrecy requires a key at least as long as the data (Shannon 1949), so any single-file password scheme is computational and falls to a fast P = NP method. Existing tools do that kind of encryption well; openxor leaves it to them.
 
@@ -443,7 +629,8 @@ Making a new version of a file always uses fresh randomness. Reusing a sharing p
 | Pad randomness | predictable pads | hardware noise (timing jitter, processor noise instruction, USB generator), Toeplitz extraction, XOR with OS generator | yes, if at least one hardware source has the min-entropy openxor credits it with |
 | Downloads | tampered binaries | signatures | **no**; rebuilding from source does not depend on them |
 | Shard secrecy | reading a file from fewer than `k` shards | threshold secret sharing, with coefficients made like pads | yes, if at least one hardware source has the min-entropy openxor credits it with; **no** for shards labelled "standard randomness" (section 10) |
-| Shard integrity | altered or forged shards | SHA-256 fingerprint inside the shared block | **no**, and not against ordinary computers either (section 10) |
+| Shard integrity, format 3 | altered or made-up shards | each shard's own one-time MAC check, and every shard given must confirm (section 4.4) | yes, if at least one shard you give reached you without anyone else reading it, and at least one hardware source has the min-entropy openxor credits it with, in the stronger form of section 4.4; **no** without such a shard, or for shards labelled "standard randomness"; not yet reviewed outside the project |
+| Shard integrity, format 2 (replaced, and now refused) | altered or made-up shards | SHA-256 fingerprint inside the shared block | **no**, and not against ordinary computers either (section 10) |
 
 In short: what crosses the network stays unreadable forever; what sits on a drive is protected by physical custody first and ordinary encryption second.
 
@@ -478,22 +665,23 @@ The check that a tag is on `main` and tested runs inside the workflow, so it cat
 - Stored pads are only as safe as the drive's physical custody and the password.
 - A compromised computer defeats any cipher.
 - Erasure on flash storage is not guaranteed.
-- Shards keep a file secret, but don't yet stop people who hold shards from changing what is rebuilt (section 10).
+- Shards keep a file secret. Shard format 3, which openxor writes, stops people who hold shards from changing what is rebuilt only if you give `unscramble` at least one shard that nobody else has read; section 4.4 explains why no shard format can without one. Its argument hasn't been reviewed outside the project.
+- With format 3, one made-up or changed shard can be enough to make `unscramble` refuse: it refuses rather than guess which shard is bad. If every shard given still confirms the rebuilt file, it rebuilds it, and names any shard that fails its second check.
 - openxor is experimental and unaudited.
 
 ## Open questions
 
-1. **Robust shards.** How should `unscramble` detect a deliberately altered shard without computational assumptions? Candidates: robust secret sharing schemes with an honest majority of shards, or a one-time MAC whose key is itself shared. The same goes for the label in each shard's header (section 10), which anyone who holds the shard can change. *Draft 0.4.1:* issue 16 showed that shard format 2 doesn't stop people who hold shards from changing what is rebuilt, because its fingerprint has no secret in it (section 10). A new shard format to fix this is being designed.
+1. **Robust shards.** How should `unscramble` detect a deliberately altered shard without computational assumptions, and still rebuild the right file? The same goes for the label in each shard's header (section 10). *Draft 0.4.1:* issue 16 showed that shard format 2 doesn't stop people who hold shards from changing what is rebuilt, because its fingerprint has no secret in it (section 10). *Detection answered in Draft 0.5, under the anchor model:* shard format 3 (sections 4.4 and 10) gives each shard its own one-time MAC key, kept out of every other shard, and accepts a rebuilt file only if every shard given confirms it. With that, made-up and altered shards, and a changed label, can't get a wrong file accepted, except with a tiny chance that section 4.4 bounds, as long as at least one shard given reached you without anyone else reading it. Section 4.4 also explains why no shard format can do this without such a shard. openxor writes format 3, which hasn't yet been reviewed outside the project. *Still open:* robustness without an anchor, that is, rebuilding the right file when some shards are bad and none is known to be unread, for example with robust secret sharing and an honest majority of shards. Also open: whether to add a `--trust FILE` option (section 10).
 2. **Hardware randomness on Apple silicon.** *Answered in Draft 0.3:* Apple silicon Macs don't offer programs a hardware random number instruction, so openxor uses timing jitter there, which needs no extra hardware. A USB generator can be added with `--rng`.
 3. **Per-chunk keys.** Encrypting each pad chunk under its own key, and destroying that key once the chunk is used up, would make erasure depend on overwriting 32 bytes rather than 64 KiB. Is the extra bookkeeping worth it?
 4. **Offset privacy.** The offset reveals roughly how much has been sent. Starting each pad at a random offset hides the absolute count; hiding the differences between messages needs more. Is that worth the complexity?
 5. **Argon2id parameters.** *Decided in Draft 0.1.1:* fixed settings for every vault, a `selftest` warning on slow computers, and an optional `--harder` setting (section 6.4).
-6. **Test vectors.** *Published in appendix A:* for the one-time MAC and the message format in Draft 0.2, and for the shard format in A.4.
+6. **Test vectors.** *Published in appendix A:* for the one-time MAC and the message format in Draft 0.2, and for shard format 2 in Draft 0.4, replaced in Draft 0.5 by the shard format 3 vectors of appendix A.4.
 7. **Credited rate for timing jitter.** Is 1/2 bit per sample conservative enough on every processor family? A full SP 800-90B assessment for each family (a million samples, every estimator, restart tests) would tell, and might justify more.
 
 ## Appendix A. Test vectors
 
-These known-answer tests let anyone check an implementation of the one-time MAC (section 4.2), the message format (section 7) and the shard format (section 10) against openxor's. Every byte of every MAC and message vector is in `internal/vectors/testdata/vectors.json` in the [repository](https://github.com/orlyjamie/openxor/blob/main/internal/vectors/testdata/vectors.json), and every byte of every shard vector is in `shard/testdata/vectors.json`, also in the [repository](https://github.com/orlyjamie/openxor/blob/main/shard/testdata/vectors.json). openxor's Go tests check them on every change, and so do `scripts/check_vectors.py` and `scripts/check_shard_vectors.py`, second implementations in Python written from this paper alone; `openxor selftest` checks the MAC and message vectors on the user's own computer. Byte strings are hexadecimal, and numbers stored in several bytes are little-endian, as everywhere in openxor.
+These known-answer tests let anyone check an implementation of the one-time MAC (section 4.2), the message format (section 7) and the shard format (section 10) against openxor's. Every byte of every MAC and message vector is in `internal/vectors/testdata/vectors.json` in the [repository](https://github.com/orlyjamie/openxor/blob/main/internal/vectors/testdata/vectors.json), and every byte of every shard vector is in `shard/testdata/vectors.json`, also in the [repository](https://github.com/orlyjamie/openxor/blob/main/shard/testdata/vectors.json). That file holds shard format 3's vectors (A.4). openxor's Go tests check them on every change, and so do `scripts/check_vectors.py` and `scripts/check_shard_vectors.py`, second implementations in Python written from this paper alone; `openxor selftest` checks the MAC and message vectors on the user's own computer. Byte strings are hexadecimal, and numbers stored in several bytes are little-endian, as everywhere in openxor.
 
 ### A.1 The test pad
 
@@ -632,55 +820,164 @@ message           SHA-256 21852739bc8fc60e5af2eea6a0e9ba5a78a445358b78a3798b4867
 
 ### A.4 Shards
 
-Four vectors scramble a typed secret and a small file, each into 2 shards with both required and into 5 shards with any 3 rebuilding it. Real coefficients are random; here they are the test pad's first `(k − 1) · L` bytes (A.1), in the order section 10 gives. The set ID of every vector is `000102030405060708090a0b0c0d0e0f`. Both blocks are 4,096 bytes, so coefficient `j` of byte `b` is test pad byte `(j − 1) · 4096 + b`: a 2-of-2 vector uses test pad bytes 0 to 4,095, and a 3-of-5 vector bytes 0 to 8,191.
+This section sets out exactly what `shard/testdata/vectors.json` holds for shard format 3 (section 10), so that openxor's Go code, which writes the file, and `scripts/check_shard_vectors.py`, which checks every byte of it again in Python from this paper alone, follow the same layout. The four format 2 vectors are listed in [Draft 0.4.1](https://github.com/orlyjamie/openxor/blob/a9140b3af1ce785fd12cc13ba9a7a998d943e1f6/docs/whitepaper.md#a4-shards).
 
-**The blocks.** In the typed secret's block the kind is `03` and there is no name; in the file's, the kind is `01`.
+**How the vectors are made.** The set ID of every vector is `000102030405060708090a0b0c0d0e0f`. The `Need(secret, k, n)` random bytes that scramble reads are test pad bytes 0 to `Need − 1` (A.1), in the order section 10 gives: the naming keys, the check pads, the coefficients, then the own keys. The test pad isn't random, so shards made from it must never be used for real secrets. The vectors are the typed secret `Hasta la vista, baby` and the file `notes.txt`, holding `I'll be back.` and a line feed, each into 2 shards with both required and into 5 shards with any 3 rebuilding it, as in format 2, with the file's 2-of-2 vector labelled standard randomness and the others hardware randomness; the file `counting.bin`, holding the 5,000 bytes 0, 1, 2, … 255, 0, 1, … in turn, into 5 shards with any 3 rebuilding it, labelled hardware randomness, whose block of 5,376 bytes is longer than 4,096; and the typed secret into 16 shards, any 2 of which rebuild it, labelled hardware randomness. Every vector has negative cases. The first vector's last one gives whole files, made as scramble would from the same randomness but from a block whose kind byte is 7, which every file confirms and which must be refused with a format error.
 
-```
-typed secret      "Hasta la vista, baby" (20 bytes)
-  kind, name      03 00
-  content length  1400000000000000
-  content         4861737461206c612076697374612c2062616279
-  zero bytes      4,034
-  fingerprint     aa738930366f2378c0bc87bbc067047b73123ba7d6031c4fefe77627084ab97f
-
-file notes.txt    "I'll be back.\n" (14 bytes)
-  kind, name      01 09 6e6f7465732e747874
-  content length  0e00000000000000
-  content         49276c6c206265206261636b2e0a
-  zero bytes      4,031
-  fingerprint     301f3788df4b740d3b78370c89f658d5a453373d5d40ddfa201f7dfce18c37dc
-```
-
-**One byte, worked through.** Byte 0 of the typed secret's block is `03`. In the 2-of-2 vector its coefficient is test pad byte 0, `d5`, so shard 1 holds `03 + d5·1 = d6`, and shard 2 holds `03 + d5·2 = 03 + b1 = b2`, where `+` is XOR. In the 3-of-5 vector it also has the coefficient of `x^2`, test pad byte 4,096, `fa`, so shard 3 holds `03 + d5·3 + fa·3^2 = 03 + 64 + fa·05 = 03 + 64 + 3f = 58`.
-
-**The shards.** Each shard file is 4,161 bytes: the 33-byte header, the 4,096 shard bytes and the checksum. Within a vector the headers differ only in the shard's number, shown here as `nn`: magic, version, flags, `k`, `n`, number, set ID and `L`. The file 2-of-2 vector is labelled standard randomness (flags `00`); the others are labelled hardware randomness (flags `01`). These are the first bytes of each shard, after the header, and the SHA-256 of each whole file.
+**One block, worked through.** In the typed secret's 2-of-2 vector, `n = 2` and `L = 4096`, so the naming keys start at byte 4,000 of the block and the check pads at byte 4,064. Its 4,224 random bytes are the naming keys, test pad bytes 0 to 63; the check pads, bytes 64 to 95; the 4,096 coefficients, bytes 96 to 4,191; and the own keys, bytes 4,192 to 4,223. Neither pad has its top bit set, so both are stored as read:
 
 ```
-typed secret, 2 of 2  4f585331 02 01 02 02 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
-  shard 1  d63d17b9c516526b33f092e56aa8b033  fa9b2a0f4146908724aeef3b448269402accebc0dcae2787c261bee1e78cb274
-  shard 2  b27a1269912ca4d666fbe77241d7d806  f368c4d90646047d44cf7f7550a60a0f5d916564332f78aa9a8a0eab86c8f056
-
-typed secret, 3 of 5  4f585331 02 01 03 05 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
-  shard 1  2c6f0bfd659925fc49e3349d56b6400d  5497cb995b772848fbf05335f8498ad8cec667a9c6ff79d83f0a8578ec2ee2b3
-  shard 2  77296262272663bc95b74989b1af35fe  794e836f630f9504612bc5080d28523adba9113169a3baabc90bb8b86fc1e3de
-  shard 3  58467d9f42bf4640dc543575946d14d3  2c66c95c0a42fcf1fa6b9736d6381f92da5863f28babe0f125d8e525aac99eb0
-  shard 4  43a3c3fed77062042dc68386fad291a1  d0a4a1a7e14715de85ef3be21628c1192bcc36a0cc36ee398a1aaf6719af6d93
-  shard 5  6cccdc03b2e947f86425ff7adf10b08c  e4094a50c3e7cf6b27322ffd2742578f6ca1a7768bd21fcfcd2cbefc1e4feee5
-
-file notes.txt, 2 of 2  4f585331 02 00 02 02 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
-  shard 1  d4346dd6b17321454788ae8a19dcd113  074968b93fcc80397b16d8e8435188843311d56832eb22aa2df38d01da762d4b
-  shard 2  b0736806e549d7f81283db1d32a3b926  3fb0b6cbedc9e0bb07352be0a1a00fa864fb640bf86fec51154ee49d53f79664
-
-file notes.txt, 3 of 5  4f585331 02 01 03 05 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
-  shard 1  2e66719211fc56d23d9b08f225c2212d  d338c852e0ccecefaf66437a50b5f15c8303e0db1d253308e69cc0240a07e904
-  shard 2  7520180d53431092e1cf75e6c2db54de  16cd7a7c8f12858279cd790701ba3558579b479c756524370c254a373757a710
-  shard 3  5a4f07f036da356ea82c091ae71975f3  23754390ca59f7a8ddcb925a6b4eff833e7b074adf32a9c055c961ce548916f7
-  shard 4  41aab991a315112a59bebfe989a6f081  31ecc3c54d60932f33dd491a681e1d760eb5307f662f7bdf9d088d9a47dc5860
-  shard 5  6ec5a66cc68c34d6105dc315ac64d1ac  830458ec8aa4234aef229f78a37febbf9b03f4ed44a76275c66e143c2251dceb
+kind, name      03 00
+content length  1400000000000000
+content         4861737461206c612076697374612c2062616279
+zero bytes      3,970
+K_1             d53d03b9c516526b33f0da8419dcd113fa513609e61ee5fc5306d7d4309db3d9
+K_2             003a105c97615b93667c7c16a323a915de05a5707aff7aead5890ad7eab4c9d9
+s_1             021cea8fad0a7e4801f305d928799d31
+s_2             60dc3a66871791744a504df345a1126e
 ```
 
-Any 2 of the 2 shards, or any 3 of the 5, rebuild the block exactly, and the block's fingerprint matches.
+Byte 0 of this block is `03`, and its coefficient is test pad byte 96, `d1`. So shard 1 holds `03 + d1·1 = d2`, and shard 2 holds `03 + d1·2 = 03 + b9 = ba`, where `+` is XOR.
+
+**The shards.** Each shard file is `113 + L` bytes: 4,209 bytes, or 5,489 for `counting.bin`. Within a vector the headers differ only in the shard's number, shown here as `nn`: magic, version, flags, `k`, `n`, number, set ID and `L`. The file `notes.txt` 2-of-2 vector is labelled standard randomness (flags `00`); the others are labelled hardware randomness (flags `01`). `Need` is 4,224 bytes for 2 of 2, 8,512 for 3 of 5, 11,072 for `counting.bin` and 5,120 for 2 of 16. These are the first 16 shard bytes of each shard, after the header, and the SHA-256 of each whole file. `scripts/check_shard_vectors.py` checks that this list is exactly what it makes itself.
+
+```
+typed secret, 2 of 2  4f585331 03 01 02 02 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
+  shard 1  d2fa6abe321d141650be27410bc4d78c  44bf5e4073021b3ce6e1538c457ad2d032c37a7e364523fbc3697688d2537f3d
+  shard 2  baefe867643a282ca0679621830f1663  23bf48dbcae175a91d23159c23adeee0111a4e7d38c019b8b1bdef8075d8e641
+
+typed secret, 3 of 5  4f585331 03 01 03 05 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
+  shard 1  1178532091bef78874996bbd8744ea85  25654fe7c591854b5c49c92b4b7e603c550c979073760e33b92e9522de53e991
+  shard 2  3b65395a616d223157f5956c314a7761  d7a6d7d9265e193a4f39892bf5948ae7d67edfe49afb3f5f6e741c1632399117
+  shard 3  291d7e7af0d3d5b9236cb6b0c57afcc4  b75e4e44504a12bebd682f434731e4ab306f74d85998f922e4251cbd84207465
+  shard 4  03a8f4dcb9f2358a64acb3f5056b21e2  3a3c8c669d7cd660ca5728bed532025cee9c9c6befdafa321b85ad457a588dbf
+  shard 5  11d0b3fc284cc20210359029f15baa47  63140d5db45762b0aff2118b2f6703219a5b5e15f31e9576ef96fd813265c003
+
+file notes.txt, 2 of 2  4f585331 03 00 02 02 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
+  shard 1  d0f310d14678673824c61b2e78b0b6ac  2299d7560337b0990ff01ebab08f0a7a3048200340370e849cd744aa2796ee69
+  shard 2  b8e69208105f5b02d41faa4ef07b7743  507a58d464cc2a319b6f854437f45232003ae69349997de25a86513141b5a610
+
+file notes.txt, 3 of 5  4f585331 03 01 03 05 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
+  shard 1  1371294fe5db84a600e157d2f4308ba5  2dc44e31d378b6bdbf4c760504ffa9b380e84fd3131b841b43b46183243633d6
+  shard 2  396c43351508511f238da903423e1641  2c27fd74ab41f5c4bf3d945f5d0e2164547a1b3de66cb5acd7b7a04c7bc961a1
+  shard 3  2b14041584b6a69757148adfb60e9de4  40570ac8dd27e7f443e2b28044a60a93264ef5756de2ddbaa9af600376001586
+  shard 4  01a18eb3cd9746a410d48f9a761f40c2  78e4f0312fa0cd9b72cd5d4aa2b9630a01058c9ae961f34da9d7845dbd977434
+  shard 5  13d9c9935c29b12c644dac46822fcb67  07f9a80da6ad8c8a0d13c84e893fa40fad3ab9566951f6e9a0bec24f19b02dc0
+
+file counting.bin, 3 of 5  4f585331 03 01 03 05 nn 000102030405060708090a0b0c0d0e0f 0015000000000000
+  shard 1  79bcb085a6bb948c90c7d57ad1373858  67545522a505be647c9eeb44191c6f46b06ef20a8741f8c9759fbdf39365b571
+  shard 2  8a64283007b40af72776be5200ef72c7  e18da3c801368b74de863910da8654774922e08517c53db0c538e1a4d9724c9b
+  shard 3  f2d4fbdad461ea12d9d6454ab8b6c28c  48d3d983e56054568bc00fa350217c7ba2368af6004ecc2556aed7c98a0fd253
+  shard 4  fb9000a780762a697276fa02b3bb55b3  72b4a7dac7843a66a2f39a67b55b8c92b801a3edf46a5dd9e7de2d3d38899578
+  shard 5  8320d34d53a3ca8c8cd6011a0be2e5f8  001ffa02754a1c57d779822cd57558b91f7030bcc2043873846c06b5541536d9
+
+typed secret, 2 of 16  4f585331 03 01 02 10 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
+  shard  1  015e8419407f9d6f507dc9158e1ea067  c0f6520336185d8f0712ae3ccce9d87261db03f6547a4462f64c70cf49362641
+  shard  2  07bc2f3280fe21dea0fa518992a0f8ae  11f925ed56ba75ffc1e68b0dcdf17949b05233231c09b5b56ac7aa007e329038
+  shard  3  05e2bf2bc081bcb1f087d0fd6fca39e9  8c7feffb4877200f0462198bcf7474013784c6c3402c86b053d22c47fdac80de
+  shard  4  0b6362641be742a75bef7aaaaac74827  e882f11edc8451492fcd96b77b7be4741b7f28f22c148f1a0389ac1f0e7489a2
+  shard  5  093df27d5b98dfc80b92fbde57ad8960  b8f6965043fe51565c442635989118d9fe705434330c25fdeaf4417fec67327e
+  shard  6  0fdf59569b196379fb1563424b13d1a9  e4c484b6c491e9372ba486f681eb0b1609d1bec1bb8a3ce8344a6fd216a9c812
+  shard  7  0d81c94fdb66fe16ab68e236b67910ee  f3a485b426702122f14467f8f0839502db71e999749aa22c4599e24451e6f176
+  shard  8  13c6f8c836d58455b6c52cecda09332e  5310728b45c0aa2ea8a859dd1b5e4b0bcd042fc7f51de1985b8370e40678193d
+  shard  9  119868d176aa193ae6b8ad982763f269  b8ff5569157db1f55128aec1a24794d6b573b7da93f4080c07ab37bac5caa0af
+  shard 10  177ac3fab62ba58b163f35043bddaaa0  fb0fdde9a8119c6dd6c419a5481dcc432d66b77c4ec3908cfbd717bf4e4cfebc
+  shard 11  152453e3f65438e44642b470c6b76be7  6108ead331031b017c5ab53f0291bfa66fe4db43473a587efa033dbe15f260f7
+  shard 12  1ba58eac2d32c6f2ed2a1e2703ba1a29  d07e1968d3f233f0032f8725511f3a52a741681cde9a170891004db61c4a6a81
+  shard 13  19fb1eb56d4d5b9dbd579f53fed0db6e  3673054bcda681fb23ea2f08ec1516eb91f572a99e0b9ac53fff5885b3531ba5
+  shard 14  1f19b59eadcce72c4dd007cfe26e83a7  fe7d105ac8b82fd40937f7b1b2814ddc50e8437e0756a7526cbaa2af28193ef7
+  shard 15  1d472587edb37a431dad86bb1f0442e0  6439e9f13e8429fac6ce2bed688368d1089fb01a89e3d8b718b37b76000aa3b0
+  shard 16  2397d78b6cb113aa779180603a8ec53c  912bca6778133134e4a304ee4c3c457dc729bba5b0da900d2df66c4769f30b5a
+```
+
+**The negative cases.** There are 39: 17 for the typed secret's 2-of-2 vector, 13 for its 3-of-5 vector, 2 for each of the next three and 3 for the 2-of-16 vector. 11 must be accepted, giving back the vector's own secret and naming exactly the changed shards that weren't left out as damaged: one shard in 5 of them, and none in the other 6. In one of those 6, the changed shard is left out with `--skip-damaged`; in the other 5, every shard given is as scramble made it. The other 28 must be refused: 6 as a mismatch, 4 as a disagreement, 5 as a conflict, 4 as damaged, 4 as too few shards, 2 as shards of different scrambles, and 1 each as not a shard, another version and a format error. Between them they give shards with their shard bytes, own key, own check or naming check changed; a shard renumbered as another; every label changed, or just one; other settings in one header; a shard of another vector with the same set ID; a shard given twice, or with a copy that has another own key; damaged and cut files, refused, or left out with `--skip-damaged`; a file that isn't a shard, a version 2 shard and an own key with its top bit set; no files at all; whole files from a block of an unknown kind, which every file confirms; and honest shards in other orders and subsets.
+
+**The file.** It is one JSON object. Byte strings are lowercase hexadecimal, and numbers are JSON integers. Positions count from 0 in the order the files are given, damaged ones included, and every list of positions is in increasing order. A key that the tables below give only for some cases is absent in the others.
+
+| Key | Type | Contents |
+|---|---|---|
+| `about` | text | what the file is, in words |
+| `format` | integer | 3 |
+| `about_randomness` | text | how each vector's random bytes are made, in words |
+| `vectors` | list | the vectors |
+
+**Each vector:**
+
+| Key | Type | Contents |
+|---|---|---|
+| `name` | text | a short description |
+| `kind` | text | `text`, `file` or `folder` |
+| `file_name` | text | the original name; only for a file or a folder |
+| `content` | bytes | the content |
+| `required` | integer | `k` |
+| `total` | integer | `n` |
+| `hardware` | true or false | the label |
+| `set` | bytes | the set ID, 16 bytes |
+| `need` | integer | `Need(secret, k, n)`, which is `(k − 1) · L + 64n` |
+| `randomness` | bytes | all `need` bytes that scramble reads, in the order read and before any top bit is cleared: the first `32n` are the naming keys, the next `16n` the check pads, the next `(k − 1) · L` the coefficients, and the last `16n` the own keys |
+| `length` | integer | `L` |
+| `block` | bytes | the shared block `B`, `L` bytes, with the top bit of each check pad cleared |
+| `shards` | list | one object for each shard, shard 1 first |
+| `negative` | list | cases for `unscramble` |
+
+**Each shard:**
+
+| Key | Type | Contents |
+|---|---|---|
+| `number` | integer | `j` |
+| `K` | bytes | `K_j`, 32 bytes, as in the block |
+| `s` | bytes | `s_j`, 16 bytes, as in the block, top bit cleared |
+| `r` | bytes | `r_j`, 16 bytes, as in the file, top bit cleared |
+| `tau` | bytes | `τ_j`, 16 bytes |
+| `sigma` | bytes | `σ_j`, 16 bytes |
+| `header` | bytes | `H_j`, 33 bytes |
+| `file` | bytes | the whole shard file, `113 + L` bytes |
+
+**Each negative case** gives `unscramble` files of which at least one isn't as scramble made it, files given in a way that must be refused, or honest shards in another order or subset, which must be accepted with nothing named. Its expected outcome is either a refusal, or a rebuild of the vector's own secret that names exactly the changed files that weren't left out as damaged:
+
+| Key | Type | Contents |
+|---|---|---|
+| `name` | text | what the case checks |
+| `given` | list | the files given to `unscramble`, in order |
+| `skip_damaged` | true or false | whether `--skip-damaged` is given |
+| `expect` | object | the outcome |
+
+**Each file given** is an object with either `file`, or `shard` and what to do to that shard's file:
+
+| Key | Type | Contents |
+|---|---|---|
+| `file` | bytes | a whole file, given as it is; an object with `file` has no other key |
+| `shard` | integer | start from the `file` of the shard with this number |
+| `vector` | integer | only with `shard`, when the shard is from another vector: that vector's position in `vectors`, counting from 0 |
+| `edits` | list | changes, applied in order, each `{"offset": o, "bytes": b}`: write the bytes `b` over the file from offset `o`, where `o` plus the length of `b` is at most the file's length; absent means none |
+| `cut` | integer | if present, keep only this many bytes, after the edits; at most the file's length |
+| `checksum` | text | in every object with `shard`: `keep`, to leave the last 32 bytes as they are after the edits and the cut, or `recompute`, to set them to the SHA-256 of everything before them, as someone changing a file on purpose could; `recompute` only for a file of at least 32 bytes |
+
+**The outcome:**
+
+| Key | Type | Contents |
+|---|---|---|
+| `outcome` | text | `accepted` or `refused` |
+| `error` | text | when refused: `not_shard`, `version`, `damaged`, `mixed`, `conflict`, `too_few`, `mismatch`, `disagree` or `format` (section 10) |
+| `skipped` | positions | the damaged files left out with `--skip-damaged`, possibly none; in every outcome except `not_shard`, `version` and `damaged` |
+| `used` | positions | when accepted: the `k` files rebuilt from |
+| `named` | positions | when accepted: the files named, possibly none |
+| `tried` | integer | when accepted, and for `mismatch` and `disagree`: how many rebuilds were made |
+| `combinations` | integer | in the same cases: how many combinations there are, or 1,001 if there are more than 1,000 |
+| `position` | integer | for `not_shard` and `version`: the first such file |
+| `version` | integer | for `version`: that file's version byte |
+| `damaged` | positions | for `damaged`: every damaged file |
+| `first` | integer | for `mixed` and `conflict`: the first file not left out |
+| `other` | integer | for `mixed` and `conflict`: the first file that differs from it |
+| `field` | text | for `conflict`: `flags`, `k`, `n` or `length` |
+| `required` | integer | for `too_few`: `k`, or 0 when no file is left |
+| `made` | integer | for `too_few`: `n`, or 0 when no file is left |
+| `numbers` | integer | for `too_few`: how many different numbers the candidates hold, or 0 when no file is left |
+| `rebuilds` | list | for `disagree`: up to 4 objects, in the order tried, each with `used`, `confirmed` and `rejected`, which are lists of positions; every file not left out is in exactly one of `confirmed` and `rejected` |
+
+An accepted case always gives back the vector's own secret: its kind, file name and content. So the outcome has no key for a secret, because format 3 must never accept any other.
+
+**What a checker does.** For each vector, it lays out the block from the inputs and `randomness`, shares it, computes every `r`, `τ`, `σ`, header and file, and compares each, byte for byte, with the vector. It rebuilds the block from every combination of `k` shards, when there are at most 1,000; when there are more, it rebuilds from shards 1 to `k`, and then with each other shard in place of shard `k`, as scramble checks its work (section 10, step 7). It unscrambles all `n` files, in the order 1 to `n`, which must be accepted with `used` the first `k` positions, nothing named, `tried` 1 and nothing skipped. And it runs every negative case through the `unscramble` of section 10, step by step, and compares the whole outcome with `expect`. `scripts/check_shard_vectors.py` also checks that openxor's own file is what this section says in words: what each vector scrambles, its `k`, `n`, label, `Need` and `L`, how many negative cases each vector has, how they end and what the accepted ones name.
 
 ## References
 
@@ -702,6 +999,7 @@ Any 2 of the 2 shards, or any 3 of the 5, rebuild the block exactly, and the blo
 
 ## Change log
 
+- **Draft 0.5 · 30 November 2026.** Shard format 3 is specified and built, to deal with the weaknesses of format 2 reported in issue 16. openxor now writes and reads format 3, and refuses format 2. Format 3 hasn't been reviewed outside the project. New section 4.4: how format 3 checks shards with one-time MACs, the threat model, the anchor (a shard given that nobody else has read), three theorems with their bounds, the randomness they need, what format 3 doesn't protect, and the claims an outside cryptographer should check. Section 4.2: the bounds are `(L + 1) / 2^127` for a hash difference and `(L + 2) / 2^127` for one forgery, rather than `L / p`, because both `r` and `s` read `p` as 0. Section 4.3: points to 4.4. Sections 5 and 5.7: shards' random bytes include keys and pads, and format 3's check needs a stronger form of the min-entropy assumption. Section 10 rewritten for format 3: the shared block with a naming key and a check pad for each shard; the shard file with its own key, its own check and a naming check; the order the random bytes are read in, and `Need`; scramble step by step, with its self-check; every reason a shard file is refused, format 2 shards included; `unscramble` step by step, with repeats, the order combinations are tried in, every shard given having to confirm, naming, and every refusal; the arithmetic of GF(2^8) and of a rebuild, stated in full; what both commands say, which files the menu may leave out, and that it asks for a shard you kept once it has enough to rebuild; the label; measured times for scramble and unscramble on a 16 MB file; a short note on format 2 and why it was replaced; and a possible `--trust` option. Section 11: shard integrity rows for formats 3 and 2. Section 14: the limits of format 3. Open question 1: detection is answered under the anchor model, and robustness without an anchor stays open. Open question 6 and appendix A: the format 3 test vectors, which replace format 2's, their layout in A.4, a list of every shard, and a summary of the negative cases.
 - **Draft 0.4.1 · 30 November 2026.** Shards don't yet stop people who hold them from changing what is rebuilt, as issue 16 showed, and a fix is being designed. Section 1: threshold sharing keeps a file secret, rather than safe. Section 10: the fingerprint shows only that the shards fit together; `unscramble` names shards that don't fit as not fitting, not as changed; and both weaknesses are described. Section 11: a shard integrity row, and the shards row is now about secrecy. Section 14: the same limit. Open question 1: a note on issue 16.
 - **Draft 0.4 · 29 November 2026.** Shards are made from hardware randomness, like pads. Sections 3 and 4.3: the coefficients are made the same way as pads. Section 5 (introduction, 5.3, 5.5, 5.6 and 5.7): the health tests, mixing and the `--standard-randomness` rule cover `scramble` too. Section 10 rewritten: byte-exact tables for the shared block, how each byte is shared and the order of the coefficients; shard file format version 2, whose flags byte labels shards made from hardware randomness, and which `unscramble` shows; how long scrambling takes; and that a failed health test, a source that stops or Ctrl-C saves no shard files. Section 11: the shards row. Open question 1 covers the label, and open question 6 is answered for shards by the test vectors in appendix A.4. Section 5.1: a USB generator that doesn't open within 10 seconds stops openxor with the reason, and on a Mac a serial port's `/dev/cu.*` name should be used. Section 13: `release.json` is dated with the tagged commit's date, and the site build checks it.
 - **Draft 0.3 · 29 November 2026.** Section 5 rewritten: hardware randomness is implemented, with timing jitter on every computer, `RDSEED` and `RNDRRS` where the system reports them, and an optional USB generator; each source's credited min-entropy; health test cutoffs for any rate, and start-up estimates; Toeplitz extraction sized by the leftover hash lemma; mixing; and what a user has to trust (open question 2 answered, open question 7 added). Sections 4.3 and 10: `scramble` and `unscramble` are implemented, with the shard format, how `scramble` checks every combination of shards, and that shards are not yet P = NP-proof while they come from the operating system's generator. Section 6.6: the vault lock. Section 7.3: long pasted lines. Section 8.1: what `generate` shows, and what it removes or restores when it fails. Section 8.4: `--out` is checked before any pad is used. Section 11: the pad randomness and shards rows. Section 13: the release workflow as built.

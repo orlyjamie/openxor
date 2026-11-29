@@ -78,8 +78,8 @@ func useSource(t *testing.T, name string, r io.Reader) {
 
 // TestScrambleLabels checks that shards made from hardware randomness say so,
 // in every shard file and when they are unscrambled. A label changed on one
-// shard is refused, but a label changed on every shard can't be told apart,
-// which is why the white paper calls it information, not protection.
+// shard is refused, and so is a label changed on every shard given, because
+// each shard's own check covers its header.
 func TestScrambleLabels(t *testing.T) {
 	dir := t.TempDir()
 	content := randomText(t, 3000)
@@ -98,17 +98,19 @@ func TestScrambleLabels(t *testing.T) {
 	relabel(t, names[1], false)
 	other := makeFolder(t, filepath.Join(dir, "other"))
 	_, errOut, code = run(t, "", "unscramble", names[0], names[1], "--out", other)
-	if code != 1 || !strings.Contains(errOut, "disagree about how it was made, so at least one of them was changed") {
+	if code != 1 || !strings.Contains(errOut, names[0]+" and "+names[1]+" say they come from the same scramble but disagree "+
+		"about whether hardware randomness made them, so at least one of them was changed after it was made.") {
 		t.Fatalf("unscramble with one shard relabelled: code %d\n%s", code, errOut)
 	}
 
 	relabel(t, names[0], false)
 	_, errOut, code = run(t, "", "unscramble", names[0], names[1], "--out", other)
-	if code != 0 || !strings.Contains(flat(errOut), `The shards are labelled "standard randomness: not P = NP-proof". To replace them`) {
+	if code != 1 || !strings.Contains(errOut, "no shard you gave confirms any file openxor rebuilt from them") ||
+		strings.Contains(errOut, "standard randomness") {
 		t.Fatalf("unscramble with both shards relabelled: code %d\n%s", code, errOut)
 	}
-	if string(readBytes(t, filepath.Join(other, "keys.txt"))) != content {
-		t.Fatal("rebuilt a different file")
+	if entries, err := os.ReadDir(other); err != nil || len(entries) != 0 {
+		t.Fatalf("unscramble with both shards relabelled saved something: %v %v", entries, err)
 	}
 }
 
@@ -253,12 +255,14 @@ func TestScrambleLongWait(t *testing.T) {
 		t.Fatalf("scramble: code %d\n%s", code, errOut)
 	}
 	// The shared block is 303,104 bytes, and each byte needs 2 coefficients.
+	// Each of the 5 shards also needs 64 bytes for its keys and pad.
 	for _, want := range []string{
-		"These shards need 592.0 KB of randomness: 2 random bytes for each byte in a shard, one fewer than " +
-			"the 3 shards it takes to rebuild video.mov. Making it takes about 25 minutes here, at 400 bytes per second.",
+		"These shards need 592.3 KB of randomness: 2 random bytes for each byte in a shard, one fewer than " +
+			"the 3 shards it takes to rebuild video.mov, plus 64 bytes for each shard's checks. Making it takes " +
+			"about 25 minutes here, at 400 bytes per second.",
 		"openxor will keep going. To stop at any time, press Ctrl-C: openxor then saves no shards.",
 		"Fewer required shards are quicker: with --required 2, it takes about 13 minutes.",
-		"✓ Made 592.0 KB of randomness for the shards in",
+		"✓ Made 592.3 KB of randomness for the shards in",
 	} {
 		if !strings.Contains(flat(errOut), want) {
 			t.Errorf("scramble should say %q:\n%s", want, errOut)

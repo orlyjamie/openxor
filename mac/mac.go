@@ -6,7 +6,10 @@
 // Every key must be used for exactly one message; openxor takes each key from
 // fresh pad bytes that are never used again. With a one-time key, an attacker
 // who sees one tagged message and submits one forgery of at most L 15-byte
-// blocks succeeds with probability at most L/p, whatever their computing power.
+// blocks succeeds with probability at most (L + 2) / 2^127, whatever their
+// computing power. Each call to Verify is one forgery attempt: an attacker
+// whose forgeries are checked q times against one key may succeed with up to q
+// times that chance.
 //
 // See section 4.2 of the openxor white paper (https://openxor.com/whitepaper).
 package mac
@@ -120,7 +123,8 @@ func Sum(msg, key []byte) ([TagSize]byte, error) {
 }
 
 // Verify reports whether tag is the correct tag for msg under key. The
-// comparison takes the same time whether or not the tag matches.
+// comparison takes the same time whether or not the tag matches. Each call is
+// one forgery attempt against key (see the package documentation).
 func Verify(msg, key, tag []byte) bool {
 	if len(tag) != TagSize {
 		return false
