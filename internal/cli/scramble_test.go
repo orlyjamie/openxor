@@ -207,9 +207,16 @@ func TestDeliberatelyChangedShard(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "don't fit together") {
 		t.Fatalf("two shards, one changed: code %d, %s", code, errOut)
 	}
+	// openxor rebuilt from the other two, so it says only that shard 2 doesn't
+	// fit with them, and that the fingerprint doesn't prove nobody changed it.
 	_, errOut, code = run(t, "", "unscramble", names[1], names[0], names[2], "--out", restored)
-	if code != 0 || !strings.Contains(errOut, names[1]+" doesn't fit") {
+	if code != 0 || !strings.Contains(errOut, names[1]+" doesn't fit with the shards openxor rebuilt from, so either it or one of those was changed.") ||
+		!strings.Contains(errOut, "It matches the fingerprint kept inside the shards, so they fit together.") ||
+		!strings.Contains(errOut, "That doesn't prove nobody holding shards changed it (white paper section 10).") {
 		t.Fatalf("three shards, one changed: code %d, %s", code, errOut)
+	}
+	if strings.Contains(errOut, "exactly what was scrambled") || strings.Contains(errOut, "unchanged") {
+		t.Errorf("unscramble claims more than the fingerprint shows:\n%s", errOut)
 	}
 	if string(readBytes(t, filepath.Join(restored, "keys.txt"))) != content {
 		t.Fatal("rebuilt a different file")
@@ -434,7 +441,8 @@ func TestUnscrambleTypedText(t *testing.T) {
 	dir := t.TempDir()
 	names := writeShards(t, dir, shard.Secret{Kind: shard.Text, Content: []byte("correct horse battery staple")}, 2, 3)
 	out, errOut, code := run(t, "", "unscramble", names[2], names[1])
-	if code != 0 || strings.TrimSpace(out) != "correct horse battery staple" || !strings.Contains(errOut, "typed secret") {
+	if code != 0 || strings.TrimSpace(out) != "correct horse battery staple" || !strings.Contains(errOut, "typed secret") ||
+		!strings.Contains(errOut, "That doesn't prove nobody holding shards changed it (white paper section 10).") {
 		t.Fatalf("unscramble: code %d, %q, %s", code, out, errOut)
 	}
 }
@@ -619,7 +627,9 @@ func TestMenuScramble(t *testing.T) {
 		"Rebuilt taxes.pdf from 2 shards",
 		"Type a number from 2 to 4",
 		"Any 3 of the 4 rebuild your typed secret.",
-		"Rebuilt your typed secret from 3 shards",
+		"Rebuilt your typed secret from 3 shards:",
+		"It matches the fingerprint kept inside the shards, so they fit together.",
+		"That doesn't prove nobody holding shards changed it (white paper section 10).",
 	} {
 		if !strings.Contains(errOut, says) {
 			t.Errorf("the menu should say %q:\n%s", says, errOut)
