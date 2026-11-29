@@ -153,7 +153,7 @@ jobs:
           go test ./message -run '^$' -fuzz '^FuzzParse$' -fuzztime 2000000x
           go test ./shard -run '^$' -fuzz '^FuzzParse$' -fuzztime 3000000x
           go test ./shard -run '^$' -fuzz '^FuzzDecode$' -fuzztime 3000000x
-          go test ./shard -run '^$' -fuzz '^FuzzUnscramble$' -fuzztime 100000x
+          go test ./shard -run '^$' -fuzz '^FuzzUnscramble$' -fuzztime 750000x
 
   # Checks every published test vector (white paper appendix A) with a second implementation,
   # written in Python from the white paper alone, so a mistake shared by the Go code and its own
