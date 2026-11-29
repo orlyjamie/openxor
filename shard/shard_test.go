@@ -6,11 +6,14 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"openxor.com/internal/vectors"
 )
 
 // std is the operating system's randomness, for both the set ID and the
@@ -677,6 +680,91 @@ func FuzzDecode(f *testing.F) {
 		again, err := decode(b, n)
 		if err != nil || !sameSecret(again, s) {
 			t.Fatalf("decoded secret does not round trip: %v", err)
+		}
+	})
+}
+
+// fuzzSecret is what FuzzUnscramble's shard files hold.
+var fuzzSecret = Secret{Kind: Text, Content: []byte("Hasta la vista, baby")}
+
+// fuzzFiles scrambles fuzzSecret into n shard files, any k of which rebuild
+// it, from the test pad, so that every run starts from the same files.
+func fuzzFiles(f *testing.F, k, n int) [][]byte {
+	need, err := Need(fuzzSecret, k, n)
+	if err != nil {
+		f.Fatal(err)
+	}
+	shards, err := Scramble(fuzzSecret, k, n, Randomness{Set: bytes.NewReader(make([]byte, 16)), Coefficients: bytes.NewReader(vectors.TestPad(0, need))})
+	if err != nil {
+		f.Fatal(err)
+	}
+	files := make([][]byte, n)
+	for i, sh := range shards {
+		if files[i], err = sh.MarshalBinary(); err != nil {
+			f.Fatal(err)
+		}
+	}
+	return files
+}
+
+// FuzzUnscramble gives Unscramble shard files chosen and changed by the
+// fuzzer. Whatever it is given, Unscramble must never rebuild anything but
+// what was scrambled, must name only files that were changed, and must accept
+// files given as they were made.
+func FuzzUnscramble(f *testing.F) {
+	sets := [][][]byte{fuzzFiles(f, 2, 3), fuzzFiles(f, 3, 5)}
+	f.Add(byte(0), []byte{0, 1}, []byte{})
+	f.Add(byte(1), []byte{0, 1, 2, 3, 4}, []byte{0, 40, 0, 1})
+	f.Add(byte(3), []byte{1, 1, 0}, []byte{0x81, 0x10, 0x80, 0x01, 0x01, 0x08, 0, 0x01})
+	f.Fuzz(func(t *testing.T, choice byte, pick []byte, edits []byte) {
+		// Bit 0 of choice picks the set, and bit 1 leaves damaged files
+		// out. pick says which shard files to give, in order, at most 8.
+		set := sets[int(choice&1)]
+		opts := Options{SkipDamaged: choice&2 != 0}
+		pick = pick[:min(len(pick), 8)]
+		given := make([][]byte, len(pick))
+		from := make([]int, len(pick))
+		for i, p := range pick {
+			from[i] = int(p) % len(set)
+			given[i] = bytes.Clone(set[from[i]])
+		}
+		// Each edit is 4 bytes: which file, with the top bit set to compute
+		// its checksum again afterwards; where, as 2 little-endian bytes,
+		// counted back from the end if their top bit is set; and the bits to
+		// flip there.
+		for ; len(edits) >= 4 && len(given) > 0; edits = edits[4:] {
+			g := given[int(edits[0]&0x7f)%len(given)]
+			at := int(binary.LittleEndian.Uint16(edits[1:3]))
+			if at&0x8000 != 0 {
+				at = len(g) - 1 - (at&0x7fff)%len(g)
+			} else {
+				at %= len(g)
+			}
+			g[at] ^= edits[3]
+			if edits[0]&0x80 != 0 {
+				reseal(g)
+			}
+		}
+		changed := false
+		numbers := map[int]bool{}
+		for i, g := range given {
+			changed = changed || !bytes.Equal(g, set[from[i]])
+			numbers[from[i]] = true
+		}
+		res, err := Unscramble(given, opts)
+		if err != nil {
+			if !changed && len(given) > 0 && len(numbers) >= int(set[0][6]) {
+				t.Fatalf("files given as they were made were refused: %v", err)
+			}
+			return
+		}
+		if !sameSecret(res.Secret, fuzzSecret) {
+			t.Fatal("Unscramble rebuilt something that wasn't scrambled")
+		}
+		for _, i := range res.Named {
+			if bytes.Equal(given[i], set[from[i]]) {
+				t.Fatalf("Unscramble named file %d, which wasn't changed", i)
+			}
 		}
 	})
 }

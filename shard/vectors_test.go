@@ -332,7 +332,7 @@ func formatCase(t *testing.T, secret Secret, k, n int, hardware bool, randomness
 	length := len(block)
 	copy(block[length-perShard*n:], randomness[:perShard*n])
 	for j := range n {
-		block[length-PadSize*(n-j)-1] &= 0x7f
+		block[length-PadSize*(n-j)+PadSize-1] &= 0x7f
 	}
 	files, err := makeFiles(block, vectorSet, k, n, hardware, bytes.NewReader(randomness[perShard*n:]))
 	if err != nil {
@@ -356,7 +356,7 @@ func layOut(t *testing.T, secret Secret, n int, randomness []byte) []byte {
 	length := len(block)
 	copy(block[length-perShard*n:], randomness[:perShard*n])
 	for j := range n {
-		block[length-PadSize*(n-j)-1] &= 0x7f
+		block[length-PadSize*(n-j)+PadSize-1] &= 0x7f
 	}
 	return block
 }

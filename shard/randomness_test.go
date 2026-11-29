@@ -90,7 +90,7 @@ func TestRandomnessOrder(t *testing.T) {
 	rnd := random(t, need)
 	for j := range n {
 		rnd[KeySize*n+PadSize*j+PadSize-1] |= 0x80
-		rnd[need-PadSize*(n-j)-1] |= 0x80
+		rnd[need-PadSize*(n-j)+PadSize-1] |= 0x80
 	}
 	shards, err := Scramble(s, k, n, Randomness{Set: rand.Reader, Coefficients: bytes.NewReader(rnd)})
 	if err != nil {
@@ -105,7 +105,7 @@ func TestRandomnessOrder(t *testing.T) {
 	}
 	copy(want[length-perShard*n:], rnd[:perShard*n])
 	for j := range n {
-		want[length-PadSize*(n-j)-1] &= 0x7f
+		want[length-PadSize*(n-j)+PadSize-1] &= 0x7f
 	}
 	if !bytes.Equal(block, want) {
 		t.Fatal("the block doesn't hold the naming keys and then the check pads, as read")

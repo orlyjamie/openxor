@@ -984,38 +984,66 @@ func TestCandidateOrder(t *testing.T) {
 }
 
 // TestChecksNeverPrint checks that printing a Shard, or its checks, in any
-// way never shows its own key, own check or naming check.
+// way never shows its own key, own check or naming check, nor its shard
+// bytes, also when the Shard is inside something else that is printed.
 func TestChecksNeverPrint(t *testing.T) {
 	files := scrambleFiles(t, Secret{Kind: Text, Content: []byte("hello")}, 2, 2)
 	sh, err := Parse(files[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out bytes.Buffer
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x", "%X", "%q", "%d"} {
-		fmt.Fprintf(&out, verb, sh)
-		fmt.Fprintf(&out, verb, &sh)
-		fmt.Fprintf(&out, verb, []Shard{sh})
-		fmt.Fprintf(&out, verb, sh.checks)
-		fmt.Fprintf(&out, verb, *sh.checks)
-		fmt.Fprintln(&out)
+	// A Shard prints only its header fields. Inside something fmt can't
+	// call its methods on, its fields are printed one by one, the shard
+	// bytes included, but never the checks.
+	type holder struct {
+		shard  Shard
+		shards []Shard
 	}
-	fmt.Fprint(&out, sh, sh.checks, *sh.checks)
-	printed := out.String()
-	for _, part := range [][]byte{ownOf(files[0]), tauOf(files[0]), sigmaOf(files[0])} {
-		for _, form := range []string{
-			string(part),
-			hex.EncodeToString(part),
-			strings.ToUpper(hex.EncodeToString(part)),
-			strings.Trim(fmt.Sprint(part[:6]), "[]"),
+	verbs := []string{"%v", "%+v", "%#v", "%s", "%x", "%X", "%q", "%d", "%T", "%p", "%t"}
+	show := func(xs ...any) string {
+		var out bytes.Buffer
+		for _, verb := range verbs {
+			for _, x := range xs {
+				fmt.Fprintf(&out, verb, x)
+			}
+		}
+		fmt.Fprint(&out, xs...)
+		fmt.Fprintln(&out, xs...)
+		return out.String()
+	}
+	direct := show(sh, &sh, []Shard{sh}, []*Shard{&sh}, sh.checks(), *sh.checks())
+	inside := show(holder{sh, []Shard{sh}}, &holder{shard: sh}, sh.checks)
+	parts := []struct {
+		name    string
+		b       []byte
+		printed string
+	}{
+		{"own key", ownOf(files[0]), direct + inside},
+		{"own check", tauOf(files[0]), direct + inside},
+		{"naming check", sigmaOf(files[0]), direct + inside},
+		{"shard bytes", dataOf(files[0])[:16], direct},
+	}
+	for _, p := range parts {
+		var goSyntax []string
+		for _, c := range p.b[:6] {
+			goSyntax = append(goSyntax, fmt.Sprintf("%#x", c))
+		}
+		for i, form := range []string{
+			string(p.b),
+			hex.EncodeToString(p.b),
+			strings.ToUpper(hex.EncodeToString(p.b)),
+			strings.Trim(fmt.Sprint(p.b[:6]), "[]"),
+			strings.Join(goSyntax, ", "),
 		} {
-			if strings.Contains(printed, form) {
-				t.Fatalf("printing a shard shows its checks:\n%s", printed)
+			if strings.Contains(p.printed, form) {
+				// The output isn't shown: it may hold the very bytes
+				// that must not be shown, and unprintable ones.
+				t.Fatalf("printing a shard shows its %s, in form %d", p.name, i)
 			}
 		}
 	}
-	if !strings.Contains(printed, hiddenChecks) {
-		t.Fatalf("printing the checks doesn't show the placeholder:\n%s", printed)
+	if !strings.Contains(direct, hiddenChecks) {
+		t.Fatal("printing a shard doesn't show the placeholder for its checks")
 	}
 }
 

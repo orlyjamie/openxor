@@ -96,8 +96,8 @@
 // Unscramble refuses damaged files unless told to leave them out.
 //
 // The own keys, own checks and naming checks must never be shown or logged.
-// A Shard keeps them where fmt can't print them, and Unscramble never returns
-// them or any rebuilt block.
+// A Shard keeps them where fmt can't print them, and prints only its header
+// fields. Unscramble never returns them or any rebuilt block.
 //
 // # The hardware randomness label
 //
@@ -212,11 +212,31 @@ type Shard struct {
 	Hardware bool     // the label: made from hardware randomness, as Scramble was told
 	Data     []byte   // the shard bytes
 
-	// checks holds the shard's own key, own check and naming check, as
+	// checks returns the shard's own key, own check and naming check, as
 	// Scramble made them or Parse read them. They are secret, so they are
-	// not exported, and fmt prints only the pointer's address. MarshalBinary
-	// writes them, so that a shard read with Parse is written back the same.
-	checks *checks
+	// not exported, and they are kept behind a function, which fmt and
+	// anything else that prints values by reflection shows only as an
+	// address. MarshalBinary writes them, so that a shard read with Parse is
+	// written back the same.
+	checks func() *checks
+}
+
+// hide returns a function that returns c, for Shard.checks.
+func hide(c *checks) func() *checks {
+	return func() *checks {
+		return c
+	}
+}
+
+// Format writes s's header fields and the length of its shard bytes, whatever
+// the verb. It never writes the shard bytes or the checks.
+func (s Shard) Format(f fmt.State, verb rune) {
+	hardware := "standard randomness"
+	if s.Hardware {
+		hardware = "hardware randomness"
+	}
+	fmt.Fprintf(f, "shard %d of %d, %d needed, set %x, %s, %d shard bytes, %s",
+		s.Number, s.Total, s.Required, s.Set, hardware, len(s.Data), hiddenChecks)
 }
 
 // checks holds the 48 bytes that follow a shard's shard bytes in its file:
@@ -249,7 +269,7 @@ func (checks) Format(f fmt.State, verb rune) {
 func (s *Shard) Clear() {
 	clear(s.Data)
 	if s.checks != nil {
-		clear(s.checks[:])
+		clear(s.checks()[:])
 	}
 }
 
@@ -1073,7 +1093,7 @@ func Scramble(s Secret, required, total int, r Randomness) ([]Shard, error) {
 			Number:   i + 1,
 			Hardware: r.Hardware,
 			Data:     f[HeaderSize:ownAt:ownAt],
-			checks:   c,
+			checks:   hide(c),
 		}
 	}
 	ok = true
@@ -1184,7 +1204,7 @@ func Parse(b []byte) (Shard, error) {
 		Number:   p.number,
 		Hardware: p.flags&flagHardware != 0,
 		Data:     bytes.Clone(p.data()),
-		checks:   c,
+		checks:   hide(c),
 	}, nil
 }
 
@@ -1204,7 +1224,7 @@ func (s Shard) MarshalBinary() ([]byte, error) {
 	copy(b[HeaderSize:], s.Data)
 	sumAt := HeaderSize + length + ChecksSize
 	if s.checks != nil {
-		copy(b[HeaderSize+length:sumAt], s.checks[:])
+		copy(b[HeaderSize+length:sumAt], s.checks()[:])
 	}
 	sum := sha256.Sum256(b[:sumAt])
 	copy(b[sumAt:], sum[:])

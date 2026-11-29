@@ -65,6 +65,14 @@ jobs:
           OPENXOR_EXPECT_INSTRUCTION: ${{ matrix.expect }}
         run: go test -count=1 -v ./...
 
+      # Times scrambling and unscrambling a 16 MB file once, on one machine,
+      # from the operating system's randomness, so that the white paper can
+      # give measured speeds for shard format 3's checks (lines starting
+      # Benchmark).
+      - name: Shard speed
+        if: matrix.name == 'linux-amd64'
+        run: go test ./shard -run '^$' -bench '^Benchmark(Scramble|Unscramble)16MB$' -benchtime 1x
+
       # Measures this machine's hardware randomness with nothing else running:
       # which sources it has, the NIST SP 800-90B estimates of their raw noise,
       # and how fast each makes pad bytes (lines starting REPORT).
@@ -145,6 +153,7 @@ jobs:
           go test ./message -run '^$' -fuzz '^FuzzParse$' -fuzztime 2000000x
           go test ./shard -run '^$' -fuzz '^FuzzParse$' -fuzztime 3000000x
           go test ./shard -run '^$' -fuzz '^FuzzDecode$' -fuzztime 3000000x
+          go test ./shard -run '^$' -fuzz '^FuzzUnscramble$' -fuzztime 100000x
 
   # Checks every published test vector (white paper appendix A) with a second implementation,
   # written in Python from the white paper alone, so a mistake shared by the Go code and its own
