@@ -1012,7 +1012,9 @@ func TestChecksNeverPrint(t *testing.T) {
 		return out.String()
 	}
 	direct := show(sh, &sh, []Shard{sh}, []*Shard{&sh}, sh.checks(), *sh.checks())
-	inside := show(holder{sh, []Shard{sh}}, &holder{shard: sh}, sh.checks)
+	// The function that holds the checks, printed as a value.
+	var checksFunc any = sh.checks
+	inside := show(holder{sh, []Shard{sh}}, &holder{shard: sh}, checksFunc)
 	parts := []struct {
 		name    string
 		b       []byte
