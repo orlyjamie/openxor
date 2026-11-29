@@ -435,6 +435,72 @@ func TestNoAnchorAccepted(t *testing.T) {
 	expectAccepted(t, "every file written by one party", filesOf(t, shards), Options{}, other, []int{})
 }
 
+// TestKnownBlockRefused is Theorem 1 of white paper section 4.4 at its
+// strongest. The attackers have read k whole shard files, so they know the
+// whole block: every naming key and check pad, the untouched shard's pad
+// included. They replace those files with files that rebuild a block holding
+// something else, with the true naming keys and check pads, and give each
+// file checks under its own key that confirm that block. Given with one
+// untouched shard that they have never read, first or last, and with a second
+// one, their files are refused.
+func TestKnownBlockRefused(t *testing.T) {
+	for _, c := range []struct {
+		k, n   int
+		read   []int // the shards the attackers read and replace
+		unread []int // untouched shards they have never read
+	}{
+		{3, 5, []int{1, 2, 3}, []int{4, 5}},
+		{2, 3, []int{2, 3}, []int{1}},
+		{4, 6, []int{3, 4, 5, 6}, []int{2, 1}},
+	} {
+		s := Secret{Kind: File, Name: "will.pdf", Content: random(t, 1000)}
+		files := scrambleFiles(t, s, c.k, c.n)
+		length := lengthOf(files[0])
+		keysAt := length - perShard*c.n
+
+		// From the k shards they read, they rebuild the true block, and lay
+		// out something else in a block with the same naming keys and pads.
+		read := pick(files, c.read...)
+		block := madeUpBlock(t, other, c.n, length)
+		copy(block[keysAt:], rebuildOf(read...)[keysAt:])
+
+		// They keep the shard bytes of all but the last file they read, and
+		// work out the last one's so that their files rebuild that block.
+		// Then each file gets checks, under its own key, that confirm it.
+		forged := make([][]byte, len(read))
+		for i, f := range read {
+			forged[i] = bytes.Clone(f)
+		}
+		last := forged[len(forged)-1]
+		xs := []byte{0}
+		ys := [][]byte{block}
+		for _, f := range forged[:len(forged)-1] {
+			xs = append(xs, f[8])
+			ys = append(ys, dataOf(f))
+		}
+		interpolate(dataOf(last), xs, ys, last[8])
+		for i, f := range forged {
+			sealToConfirm(t, f, block, c.n, ownOf(read[i]))
+		}
+
+		// Without an untouched shard, nothing could tell (the documented
+		// limit), which shows that the refusals below come from it.
+		what := fmt.Sprintf("%d of %d, shards %v read and replaced", c.k, c.n, c.read)
+		expectAccepted(t, what, forged, Options{}, other, []int{})
+		unread := pick(files, c.unread...)
+		anchorFirst := append([][]byte{unread[0]}, forged...)
+		anchorLast := append(slices.Clone(forged), unread[0])
+		expectRefused(t, what+", an untouched shard first", anchorFirst, []int{0})
+		expectRefused(t, what+", an untouched shard last", anchorLast, []int{len(forged)})
+		if len(unread) > 1 {
+			bothFirst := append(slices.Clone(unread), forged...)
+			bothLast := append(slices.Clone(forged), unread...)
+			expectRefused(t, what+", two untouched shards first", bothFirst, []int{0, 1})
+			expectRefused(t, what+", two untouched shards last", bothLast, []int{len(forged), len(forged) + 1})
+		}
+	}
+}
+
 // TestCancellingChangesNamed: two holders change their own shard bytes so that
 // the changes cancel in one combination. Whatever the order, Unscramble
 // rebuilds the true file and names exactly the two changed files.

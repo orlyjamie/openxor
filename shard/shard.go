@@ -37,9 +37,11 @@
 //
 // The block's length L is the length of its fields rounded up with Padmé
 // (Nikitin et al. 2019), then to a multiple of 16, and is at least 4096 bytes.
-// So a shard's size shows only roughly how big the content is, and anything
-// shorter than about 4 KB, such as a recovery phrase or a password, gives
-// shards of exactly the same size.
+// So a shard's size shows only roughly how big the content is. Every typed
+// secret of at most 4,086 − 48n bytes, 3,990 with two shards, such as a
+// recovery phrase or a password, gives shards of exactly the same size; for a
+// file, its name counts too. From 86 shards on, even an empty secret needs a
+// longer block (white paper section 4.4).
 //
 // Scramble reads Need random bytes: the naming keys, then the check pads,
 // then k − 1 sharing coefficients for each byte of the block (see Split),
@@ -84,12 +86,14 @@
 // shard you kept yourself, the people holding the others can get a different
 // file or label accepted only with a tiny chance, which section 4.4 of the
 // white paper bounds. Without such a file, nothing protects the rebuilt file.
-// One made-up or changed shard is enough to make Unscramble refuse: it never
-// guesses which shard is bad.
+// One made-up or changed shard can be enough to make Unscramble refuse: it
+// never guesses which shard is bad.
 //
 // After accepting a block, Unscramble names every file whose naming check
-// fails under its naming key in that block. Such a file isn't exactly as
-// Scramble made it, though it confirmed the block.
+// fails under its naming key in that block, though it confirmed the block. If
+// at least one of the files given reached you unread, as above, such a file
+// isn't exactly as Scramble made it, except with a tiny chance (white paper
+// section 4.4, Theorems 1 and 2).
 //
 // The checksum catches accidental damage, such as a failing drive. It does
 // not stop deliberate changes, because anyone can compute it again.
@@ -318,7 +322,7 @@ type Options struct {
 type Result struct {
 	Secret  Secret
 	Used    []int // the Required files the secret was rebuilt from
-	Named   []int // the files whose naming check fails: not exactly as Scramble made them
+	Named   []int // the files whose naming check fails (see the package documentation)
 	Skipped []int // the damaged files left out, with Options.SkipDamaged
 	Tried   int   // how many rebuilds were made
 	Total   int   // how many combinations there are, or 1,001 if more than 1,000
