@@ -26,7 +26,10 @@ the layout of appendix A.4. For each vector it:
 
 With openxor's own vectors file, the default, it then checks that appendix A.4
 of the white paper lists every shard exactly as this script made it: the first
-16 shard bytes and the SHA-256 of each whole file.
+16 shard bytes and the SHA-256 of each whole file. And it checks that the file
+is what appendix A.4 says in words: what each vector scrambles, with what k, n
+and label, its Need and L, how many negative cases each vector has, how they
+end and how many shards the accepted ones name.
 
 With --self-test it needs no vectors file. It checks the known answers that the
 white paper gives, then makes small sets of shards from fixed pseudo-random
@@ -47,6 +50,7 @@ Uses only the Python 3 standard library:
     python3 -I scripts/check_shard_vectors.py --self-test
 """
 
+import collections
 import hashlib
 import hmac
 import itertools
@@ -612,6 +616,40 @@ VECTOR_KEYS = {"name", "kind", "content", "required", "total", "hardware", "set"
                "randomness", "length", "block", "shards", "negative"}
 SHARD_KEYS = {"number", "K", "s", "r", "tau", "sigma", "header", "file"}
 
+# What appendix A.4 says in words about openxor's own vectors file, so that a
+# vector or negative case dropped or changed there can't leave the appendix
+# out of date. For each vector, in order: its kind, file name, content, k, n,
+# label (hardware randomness or not), Need and L, and how many negative cases
+# it has.
+PAPER_VECTORS = (
+    ("text", "", b"Hasta la vista, baby", 2, 2, True, 4224, 4096, 17),
+    ("text", "", b"Hasta la vista, baby", 3, 5, True, 8512, 4096, 13),
+    ("file", "notes.txt", b"I'll be back.\n", 2, 2, False, 4224, 4096, 2),
+    ("file", "notes.txt", b"I'll be back.\n", 3, 5, True, 8512, 4096, 2),
+    ("file", "counting.bin", bytes(i % 256 for i in range(5000)), 3, 5, True, 11072, 5376, 2),
+    ("text", "", b"Hasta la vista, baby", 2, 16, True, 5120, 4096, 3),
+)
+PAPER_FIELDS = ("its kind", "its file name", "its content", "k", "n", "its label (hardware randomness)", "Need",
+                "L", "how many negative cases it has")
+# How many negative cases end in each way: accepted, or refused with each error.
+PAPER_OUTCOMES = {"accepted": 11, "mismatch": 6, "disagree": 4, "conflict": 5, "damaged": 4, "too_few": 4,
+                  "mixed": 2, "not_shard": 1, "version": 1, "format": 1}
+# How many accepted cases name each number of shards.
+PAPER_NAMED = {1: 5, 0: 6}
+# The first vector's last case gives whole files from a block whose kind byte
+# is 7, refused with a format error.
+PAPER_FIRST_LAST = ("format", 7)
+# The sentences of appendix A.4 that give the numbers above.
+PAPER_SENTENCES = (
+    "`Need` is 4,224 bytes for 2 of 2, 8,512 for 3 of 5, 11,072 for `counting.bin` and 5,120 for 2 of 16.",
+    "There are 39: 17 for the typed secret's 2-of-2 vector, 13 for its 3-of-5 vector, 2 for each of the next "
+    "three and 3 for the 2-of-16 vector.",
+    "11 must be accepted, giving back the vector's own secret and naming exactly the changed shards that weren't "
+    "left out as damaged: one shard in 5 of them, and none in the other 6.",
+    "The other 28 must be refused: 6 as a mismatch, 4 as a disagreement, 5 as a conflict, 4 as damaged, 4 as too "
+    "few shards, 2 as shards of different scrambles, and 1 each as not a shard, another version and a format error.",
+)
+
 
 def get(obj, key, kind, where):
     """obj[key], which must be there and of the type appendix A.4 gives."""
@@ -741,8 +779,10 @@ def given_file(item, vector_index, published, where):
 def check_negative(where, index, case, published, secret, body, fail):
     """Appendix A.4, Each negative case: give the files to this script's
     unscramble and compare the whole outcome with the one expected. An accepted
-    case must give back the vector's own secret, and no outcome may name a file
-    given exactly as scramble wrote it (section 4.4, Theorem 2)."""
+    case must give back the vector's own secret, and name exactly the files
+    given that aren't as scramble wrote them, apart from any left out as
+    damaged. No outcome may name a file given exactly as scramble wrote it
+    (section 4.4, Theorem 2). Returns the outcome expected."""
     if isinstance(case, dict) and isinstance(case.get("name"), str):
         where = "%s, negative case %r" % (where, case["name"])
     only(case, ("name", "given", "skip_damaged", "expect"), where, fail)
@@ -767,6 +807,15 @@ def check_negative(where, index, case, published, secret, body, fail):
             fail.append("%s: unscramble accepted a secret other than the vector's own: %r" % (where, got))
         elif got_body != body:
             fail.append("%s: unscramble accepted a block other than the vector's, with the same secret" % where)
+    # An accepted case names exactly the files given that aren't as scramble
+    # wrote them and weren't left out as damaged.
+    if expect.get("outcome") == "accepted" and isinstance(expect.get("named"), list):
+        skipped = expect.get("skipped") if isinstance(expect.get("skipped"), list) else []
+        changed = [p for p, f in enumerate(given) if f not in honest and p not in skipped]
+        if expect["named"] != changed:
+            fail.append("%s: the vector names %s, but the changed files that weren't left out are at %s" % (
+                where, show(expect["named"]), show(changed)))
+    return expect
 
 
 def check_vector(index, v, published, fail, totals):
@@ -853,15 +902,53 @@ def check_vector(index, v, published, fail, totals):
     body = without_pads(block, n)
     fail.extend("%s: %s" % (name, problem) for problem in check_unscramble_all(files, k, n, secret, body))
 
-    # Every negative case.
-    for c, case in enumerate(get(v, "negative", list, name)):
+    # Every negative case, counted as appendix A.4 counts them: by how each
+    # ends, and by how many shards each accepted one names.
+    negatives = get(v, "negative", list, name)
+    for c, case in enumerate(negatives):
         try:
-            check_negative("%s, negative case %d" % (name, c), index, case, published, secret, body, fail)
+            expect = check_negative("%s, negative case %d" % (name, c), index, case, published, secret, body, fail)
         except Malformed as e:
             fail.append(str(e))
+        else:
+            accepted = expect.get("outcome") == "accepted"
+            totals["outcomes"][str(expect.get("outcome") if accepted else expect.get("error"))] += 1
+            if accepted and isinstance(expect.get("named"), list):
+                totals["named"][len(expect["named"])] += 1
         totals["negative"] += 1
+    if index == 0 and negatives:
+        totals["first_last"] = whole_files_case(negatives[-1])
 
+    totals["described"].append((kind, file_name, content, k, n, hardware, size, length, len(negatives)))
     totals["listing"].append(listing(kind, file_name, k, n, made))
+
+
+def whole_files_case(case):
+    """For a negative case that gives whole files only, all of which read as
+    shards with different numbers: the error it expects, and the kind byte of
+    the block rebuilt from those files. Otherwise None."""
+    items = case.get("given") if isinstance(case, dict) else None
+    expect = case.get("expect") if isinstance(case, dict) else None
+    if not isinstance(items, list) or not items or not isinstance(expect, dict):
+        return None
+    points = []
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {"file"} or not isinstance(item["file"], str):
+            return None
+        try:
+            status, detail = read_shard(bytes.fromhex(item["file"]))
+        except ValueError:
+            return None
+        if status != "shard":
+            return None
+        points.append((detail["number"], detail["data"]))
+    try:
+        block = rebuild(points)
+    except ValueError:
+        return None
+    kind = block[0]
+    wipe(block)
+    return expect.get("error"), kind
 
 
 def listing(kind, file_name, k, n, made):
@@ -897,6 +984,45 @@ def check_paper(entries):
             "The list, between the lines of three backquotes, should be:\n" + want]
 
 
+def brief(value):
+    """A value to show in a message: long byte strings by length and SHA-256."""
+    if isinstance(value, bytes) and len(value) > 32:
+        return "%d bytes with SHA-256 %s" % (len(value), hashlib.sha256(value).hexdigest())
+    return show(value)
+
+
+def check_described(totals):
+    """Appendix A.4 says in words what each vector scrambles, its Need and L,
+    how many negative cases each has, how they end, what the accepted ones
+    name, and what the first vector's last case is. Check that openxor's own
+    vectors file is what it says, and that the white paper still says it.
+    Returns the problems."""
+    problems = []
+    described = totals["described"]
+    if len(described) != len(PAPER_VECTORS):
+        problems.append("appendix A.4 describes %d vectors, and the file has %d" % (len(PAPER_VECTORS), len(described)))
+    for i, (got, want) in enumerate(zip(described, PAPER_VECTORS)):
+        for field, a, b in zip(PAPER_FIELDS, got, want):
+            if a != b:
+                problems.append("vector %d: appendix A.4 gives %s as %s, and the file has %s" % (
+                    i, field, brief(b), brief(a)))
+    for what, got, want in (("how the negative cases end", dict(totals["outcomes"]), PAPER_OUTCOMES),
+                            ("how many shards the accepted cases name", dict(totals["named"]), PAPER_NAMED)):
+        if got != want:
+            problems.append("%s: appendix A.4 says %s, and the file has %s" % (what, show(want), show(got)))
+    if totals["first_last"] != PAPER_FIRST_LAST:
+        problems.append("the first vector's last negative case should give only whole files, from a block whose "
+                        "kind byte is 7, refused with a format error; it gives %s" % show(totals["first_last"]))
+    try:
+        paper = PAPER.read_text(encoding="utf-8")
+    except OSError as e:
+        return problems + ["can't read the white paper to check appendix A.4: %s" % e]
+    for sentence in PAPER_SENTENCES:
+        if sentence not in paper:
+            problems.append("white paper appendix A.4 no longer says, as this script expects: " + sentence)
+    return problems
+
+
 def check_vectors(path, paper=False):
     try:
         with open(path, encoding="utf-8") as f:
@@ -908,8 +1034,8 @@ def check_vectors(path, paper=False):
         found = json.dumps(data["format"]) if isinstance(data, dict) and "format" in data else "missing"
         print("FAIL  %s doesn't hold shard format 3 vectors: its \"format\" is %s, not 3." % (path, found))
         print("      This script checks shard format 3, in the layout of white paper appendix A.4.")
-        print("      Shard format 2's vectors, which have no \"format\", stay in the file until openxor")
-        print("      writes format 3. To check this script without a vectors file, add --self-test.")
+        print("      Format 2's vectors, which have no \"format\", were replaced by format 3's in Draft 0.5.")
+        print("      To check this script without a vectors file, add --self-test.")
         return 1
 
     fail = []
@@ -934,7 +1060,8 @@ def check_vectors(path, paper=False):
         except Malformed:
             published.append(None)
 
-    totals = {"rebuilds": 0, "negative": 0, "listing": []}
+    totals = {"rebuilds": 0, "negative": 0, "listing": [], "described": [], "outcomes": collections.Counter(),
+              "named": collections.Counter(), "first_last": None}
     for i, v in enumerate(vectors):
         name = v["name"] if isinstance(v, dict) and isinstance(v.get("name"), str) else "vector %d" % i
         before = len(fail)
@@ -949,6 +1076,10 @@ def check_vectors(path, paper=False):
     if paper and not fail:
         problems = check_paper(totals["listing"])
         print(("ok    " if not problems else "FAIL  ") + "the list of shards in white paper appendix A.4")
+        fail.extend(problems)
+        problems = check_described(totals)
+        print(("ok    " if not problems else "FAIL  ") + "what white paper appendix A.4 says about the vectors "
+              "and their negative cases")
         fail.extend(problems)
 
     if fail:
