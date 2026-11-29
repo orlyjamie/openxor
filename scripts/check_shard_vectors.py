@@ -347,7 +347,8 @@ def make_shards(block, k, n, set_id, hardware, coefficients, own_keys):
         tau, sigma, file = finish(head, data, r, block, n)
         shards.append({"number": j, "K": key_in(block, n, j), "s": pad_in(block, n, j), "r": r,
                        "tau": tau, "sigma": sigma, "header": head, "data": data, "file": file})
-    return {"length": len(block), "block": bytes(block), "shards": shards}
+    return {"length": len(block), "block": bytes(block), "shards": shards,
+            "files": [s["file"] for s in shards]}
 
 
 def scramble(kind, name, content, k, n, set_id, hardware, randomness):
@@ -953,8 +954,7 @@ def make_set(stream, kind, name, content, k, n, hardware=True, set_id=None):
     raw = name.encode("utf-8")
     set_id = stream.read(16) if set_id is None else set_id
     made = scramble(kind, raw, content, k, n, set_id, hardware, stream.read(need(kind, raw, len(content), k, n)))
-    made.update(k=k, n=n, set=set_id, files=[s["file"] for s in made["shards"]],
-                secret=(kind, name, content), body=without_pads(made["block"], n))
+    made.update(k=k, n=n, set=set_id, secret=(kind, name, content), body=without_pads(made["block"], n))
     return made
 
 
