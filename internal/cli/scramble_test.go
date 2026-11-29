@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"flag"
 	"fmt"
 	"io"
@@ -90,6 +91,8 @@ func TestScrambleAndUnscrambleAFile(t *testing.T) {
 		"from the 2 shards",
 		"Keep each shard in a different place",
 		"same cloud account",
+		"2. Keep at least one shard where nobody else can read it, such as with you. Give it to unscramble " +
+			"with the others: the check that taxes.pdf wasn't changed rests on it.",
 		"did NOT delete taxes.pdf",
 		"backups, the trash and cloud sync",
 		"no password",
@@ -127,6 +130,11 @@ func TestScrambleAndUnscrambleAFile(t *testing.T) {
 		t.Fatalf("unscramble: code %d, %s", code, errOut)
 	}
 	t.Logf("unscramble printed:\n%s", errOut)
+	if want := "Both shards you gave confirm it, each with its own one-time check. If at least one of them " +
+		"reached you without anyone else reading it, such as one you kept yourself, this is what was scrambled. " +
+		"The chance that it isn't is far too small to matter (white paper section 4.4)."; !strings.Contains(flat(errOut), want) {
+		t.Errorf("unscramble should say %q:\n%s", want, errOut)
+	}
 	if got := string(readBytes(t, filepath.Join(restored, "taxes.pdf"))); got != content {
 		t.Fatalf("rebuilt file differs: %q", got)
 	}
@@ -164,7 +172,8 @@ func TestSpareShards(t *testing.T) {
 		}
 	}
 
-	// A damaged shard is left out, and the spare covers for it.
+	// A damaged shard is refused, and named: it might be the shard the check
+	// rests on. Nothing is saved.
 	b := readBytes(t, names[1])
 	b[len(b)/2] ^= 1
 	if err := os.WriteFile(names[1], b, 0o600); err != nil {
@@ -172,17 +181,109 @@ func TestSpareShards(t *testing.T) {
 	}
 	restored := makeFolder(t, filepath.Join(dir, "with-damage"))
 	_, errOut, code := run(t, "", "unscramble", names[0], names[1], names[2], "--out", restored)
-	if code != 0 || !strings.Contains(errOut, "is damaged") || string(readBytes(t, filepath.Join(restored, "will.pdf"))) != content {
-		t.Fatalf("damaged shard with a spare: code %d, %s", code, errOut)
+	for _, want := range []string{
+		names[1] + " is damaged: its checksum doesn't match its contents, or it holds values no shard can have.",
+		"openxor won't rebuild while a damaged shard is given, because it might be the shard the check rests on. " +
+			"To rebuild from the other shards anyway, add --skip-damaged.",
+	} {
+		if code != 1 || !strings.Contains(flat(errOut), want) {
+			t.Errorf("damaged shard: code %d, and unscramble should say %q:\n%s", code, want, errOut)
+		}
 	}
+	if strings.Contains(errOut, names[0]+" is damaged") || strings.Contains(errOut, names[2]+" is damaged") {
+		t.Errorf("unscramble called an undamaged shard damaged:\n%s", errOut)
+	}
+	if entries, err := os.ReadDir(restored); err != nil || len(entries) != 0 {
+		t.Fatalf("unscramble with a damaged shard saved something: %v %v", entries, err)
+	}
+
+	// With --skip-damaged it is left out, the spare covers for it, and
+	// unscramble says what the check now rests on.
+	_, errOut, code = run(t, "", "unscramble", names[0], names[1], names[2], "--skip-damaged", "--out", restored)
+	if code != 0 || string(readBytes(t, filepath.Join(restored, "will.pdf"))) != content {
+		t.Fatalf("damaged shard with a spare and --skip-damaged: code %d, %s", code, errOut)
+	}
+	for _, want := range []string{
+		"Left out " + names[1] + ": it is damaged. The check now rests on the other shards only, so trust the " +
+			"result only if one of them reached you without anyone else reading it.",
+		"Both undamaged shards you gave confirm it, each with its own one-time check.",
+	} {
+		if !strings.Contains(flat(errOut), want) {
+			t.Errorf("unscramble --skip-damaged should say %q:\n%s", want, errOut)
+		}
+	}
+	t.Logf("unscramble --skip-damaged with a damaged shard printed:\n%s", errOut)
+
 	// Without the spare there aren't enough.
-	_, errOut, code = run(t, "", "unscramble", names[0], names[1], "--out", restored)
-	if code != 1 || !strings.Contains(errOut, "this needs 2 shards; you gave 1 that can be used") || !strings.Contains(errOut, "scrambled into 3 shards, and any 2 of them rebuild it") {
+	_, errOut, code = run(t, "", "unscramble", names[0], names[1], "--skip-damaged", "--out", restored)
+	if code != 1 || !strings.Contains(flat(errOut), "Left out "+names[1]+": it is damaged.") ||
+		!strings.Contains(errOut, "this needs 2 shards; you gave 1 that can be used") || !strings.Contains(errOut, "scrambled into 3 shards, and any 2 of them rebuild it") {
 		t.Fatalf("damaged shard without a spare: code %d, %s", code, errOut)
+	}
+	if strings.Contains(errOut, "trust the result") {
+		t.Errorf("unscramble talks about trusting a result it didn't give:\n%s", errOut)
 	}
 	t.Logf("unscramble with a damaged shard and no spare printed:\n%s", errOut)
 }
 
+// TestUnscrambleDamagedShards checks that unscramble names every damaged
+// shard given, and no other, and saves nothing; and that with --skip-damaged
+// and only damaged shards, it says there is nothing to rebuild from.
+func TestUnscrambleDamagedShards(t *testing.T) {
+	dir := t.TempDir()
+	names := scrambleFile(t, writeFile(t, dir, "keys.txt", randomText(t, 2000)), "--shards", "3", "--required", "2", "--out", dir)
+	for _, name := range names[1:] {
+		b := readBytes(t, name)
+		b[len(b)-1] ^= 0x80 // in the checksum
+		if err := os.WriteFile(name, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := makeFolder(t, filepath.Join(dir, "out"))
+	_, errOut, code := run(t, "", "unscramble", names[0], names[1], names[2], "--out", out)
+	if code != 1 || strings.Contains(errOut, names[0]+" is damaged") || !strings.Contains(flat(errOut), "add --skip-damaged.") {
+		t.Fatalf("two damaged shards: code %d\n%s", code, errOut)
+	}
+	for _, name := range names[1:] {
+		if !strings.Contains(flat(errOut), name+" is damaged: its checksum doesn't match its contents") {
+			t.Errorf("unscramble should name %s as damaged:\n%s", name, errOut)
+		}
+	}
+	if entries, err := os.ReadDir(out); err != nil || len(entries) != 0 {
+		t.Fatalf("unscramble with damaged shards saved something: %v %v", entries, err)
+	}
+	_, errOut, code = run(t, "", "unscramble", names[1], names[2], "--skip-damaged", "--out", out)
+	if code != 1 || !strings.Contains(errOut, "every shard you gave is damaged, so there is nothing to rebuild from") {
+		t.Fatalf("only damaged shards, with --skip-damaged: code %d\n%s", code, errOut)
+	}
+}
+
+// changeOwnKey changes one bit of the own key of the shard file at path and
+// computes its checksum again, as anyone holding the file could. Its header
+// and shard bytes stay as they were.
+func changeOwnKey(t *testing.T, path string) {
+	t.Helper()
+	b := readBytes(t, path)
+	s, err := shard.Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[shard.HeaderSize+len(s.Data)] ^= 1
+	sum := sha256.Sum256(b[:len(b)-shard.SumSize])
+	copy(b[len(b)-shard.SumSize:], sum[:])
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestDeliberatelyChangedShard checks that a shard changed on purpose, with
+// its checksum computed again, doesn't change what is rebuilt, and that
+// unscramble never names an honest shard. Shard 2's bytes are changed. Given
+// with shard 1 only, no shard confirms the rebuild, and unscramble refuses.
+// Given with shards 1 and 3 too, the rebuild from shards 1 and 3 is the right
+// file, and every shard confirms it, shard 2 included, because its own check
+// covers its header and the rebuilt file, not its shard bytes. Then
+// unscramble names shard 2.
 func TestDeliberatelyChangedShard(t *testing.T) {
 	dir := t.TempDir()
 	content := randomText(t, 5000)
@@ -204,22 +305,93 @@ func TestDeliberatelyChangedShard(t *testing.T) {
 
 	restored := makeFolder(t, filepath.Join(dir, "restored"))
 	_, errOut, code := run(t, "", "unscramble", names[0], names[1], "--out", restored)
-	if code != 1 || !strings.Contains(errOut, "don't fit together") {
+	if code != 1 || !strings.Contains(errOut, "no shard you gave confirms any file openxor rebuilt from them, so at least "+
+		"one shard was made up or changed, or they don't belong together. If you have other shards from the same scramble, try those") {
 		t.Fatalf("two shards, one changed: code %d, %s", code, errOut)
 	}
-	// openxor rebuilt from the other two, so it says only that shard 2 doesn't
-	// fit with them, and that the fingerprint doesn't prove nobody changed it.
+	if entries, err := os.ReadDir(restored); err != nil || len(entries) != 0 {
+		t.Fatalf("unscramble with a changed shard saved something: %v %v", entries, err)
+	}
+
 	_, errOut, code = run(t, "", "unscramble", names[1], names[0], names[2], "--out", restored)
-	if code != 0 || !strings.Contains(errOut, names[1]+" doesn't fit with the shards openxor rebuilt from, so either it or one of those was changed.") ||
-		!strings.Contains(errOut, "It matches the fingerprint kept inside the shards, so they fit together.") ||
-		!strings.Contains(errOut, "That doesn't prove nobody holding shards changed it (white paper section 10).") {
+	if code != 0 {
 		t.Fatalf("three shards, one changed: code %d, %s", code, errOut)
 	}
-	if strings.Contains(errOut, "exactly what was scrambled") || strings.Contains(errOut, "unchanged") {
-		t.Errorf("unscramble claims more than the fingerprint shows:\n%s", errOut)
+	t.Logf("unscramble with a changed shard and two others printed:\n%s", errOut)
+	for _, want := range []string{
+		names[1] + " isn't exactly as scramble made it: it fails a second check, whose key is inside the rebuilt " +
+			"file. Every shard you gave confirmed the rebuilt file, this one included, so the change didn't affect it.",
+		"All 3 shards you gave confirm it, each with its own one-time check.",
+	} {
+		if !strings.Contains(flat(errOut), want) {
+			t.Errorf("unscramble should say %q:\n%s", want, errOut)
+		}
+	}
+	for _, honest := range []string{names[0], names[2]} {
+		if strings.Contains(errOut, honest+" isn't exactly") {
+			t.Errorf("unscramble named %s, which wasn't changed:\n%s", honest, errOut)
+		}
+	}
+	for _, old := range []string{"fingerprint", "doesn't fit", "fit together", "fit with"} {
+		if strings.Contains(errOut, old) {
+			t.Errorf("unscramble says %q, as format 2 did:\n%s", old, errOut)
+		}
 	}
 	if string(readBytes(t, filepath.Join(restored, "keys.txt"))) != content {
 		t.Fatal("rebuilt a different file")
+	}
+}
+
+// TestUnscrambleDisagree checks that when some shards confirm a rebuild and
+// others don't, unscramble refuses, says which shards confirmed which
+// rebuild, and saves nothing. Here shard 3's own key was changed, so it
+// confirms no rebuild, though every rebuild is the right file.
+func TestUnscrambleDisagree(t *testing.T) {
+	dir := t.TempDir()
+	content := randomText(t, 2000)
+	names := scrambleFile(t, writeFile(t, dir, "keys.txt", content), "--shards", "3", "--required", "2", "--out", dir)
+	changeOwnKey(t, names[2])
+	out := makeFolder(t, filepath.Join(dir, "out"))
+	_, errOut, code := run(t, "", "unscramble", names[0], names[1], names[2], "--out", out)
+	if code != 1 || strings.Contains(errOut, "✓") || strings.Contains(errOut, content) {
+		t.Fatalf("one shard's own key changed: code %d\n%s", code, errOut)
+	}
+	t.Logf("unscramble with one shard's own key changed printed:\n%s", errOut)
+	for _, want := range []string{
+		"openxor: no rebuild is confirmed by every shard you gave.",
+		fmt.Sprintf("Rebuilt from %s and %s: confirmed by %s and %s, but not by %s.", names[0], names[1], names[0], names[1], names[2]),
+		fmt.Sprintf("Rebuilt from %s and %s: confirmed by %s and %s, but not by %s.", names[0], names[2], names[0], names[1], names[2]),
+		fmt.Sprintf("Rebuilt from %s and %s: confirmed by %s and %s, but not by %s.", names[1], names[2], names[0], names[1], names[2]),
+		"At least one shard was made up or changed, and openxor can't tell which. Shards that agree with each " +
+			"other aren't necessarily honest. Don't leave shards out just to make this message go away. If you try " +
+			"again without some, keep in any shard that nobody else could have read: the check rests on it.",
+	} {
+		if !strings.Contains(flat(errOut), want) {
+			t.Errorf("unscramble should say %q:\n%s", want, errOut)
+		}
+	}
+	if strings.Contains(errOut, "lists at most") || strings.Contains(errOut, "tried 1,000") {
+		t.Errorf("unscramble says it stopped early, with 3 combinations:\n%s", errOut)
+	}
+	if entries, err := os.ReadDir(out); err != nil || len(entries) != 0 {
+		t.Fatalf("unscramble saved something: %v %v", entries, err)
+	}
+}
+
+// TestUnscrambleTriesAtMost1000 checks that when no shard given confirms any
+// rebuild, unscramble refuses, and says so when it stopped after 1,000 of
+// more ways to combine them. Here every shard of a 3-of-20 scramble given was
+// relabelled, which each shard's own check covers.
+func TestUnscrambleTriesAtMost1000(t *testing.T) {
+	dir := t.TempDir()
+	names := writeShards(t, dir, shard.Secret{Kind: shard.Text, Content: []byte("a typed secret")}, 3, 20)
+	for _, name := range names {
+		relabel(t, name, true)
+	}
+	out, errOut, code := run(t, "", append([]string{"unscramble", "--out", dir}, names...)...)
+	if code != 1 || out != "" || !strings.Contains(errOut, "no shard you gave confirms any file openxor rebuilt from them") ||
+		!strings.Contains(errOut, "openxor tried 1,000 of the more than 1,000 ways to combine them") {
+		t.Fatalf("every shard relabelled: code %d, %q\n%s", code, out, errOut)
 	}
 }
 
@@ -441,9 +613,17 @@ func TestUnscrambleTypedText(t *testing.T) {
 	dir := t.TempDir()
 	names := writeShards(t, dir, shard.Secret{Kind: shard.Text, Content: []byte("correct horse battery staple")}, 2, 3)
 	out, errOut, code := run(t, "", "unscramble", names[2], names[1])
-	if code != 0 || strings.TrimSpace(out) != "correct horse battery staple" || !strings.Contains(errOut, "typed secret") ||
-		!strings.Contains(errOut, "That doesn't prove nobody holding shards changed it (white paper section 10).") {
+	if code != 0 || strings.TrimSpace(out) != "correct horse battery staple" || !strings.Contains(errOut, "typed secret") {
 		t.Fatalf("unscramble: code %d, %q, %s", code, out, errOut)
+	}
+	// These shards are labelled "standard randomness", so unscramble doesn't
+	// claim that their checks are proven.
+	want := "Both shards you gave confirm it, each with its own one-time check. If at least one of them reached " +
+		"you without anyone else reading it, such as one you kept yourself, this is what was scrambled, unless " +
+		"someone can work out the standard randomness the shards were made from, as a fast P = NP method might " +
+		"(white paper section 4.4)."
+	if !strings.Contains(flat(errOut), want) || strings.Contains(errOut, "far too small to matter") {
+		t.Errorf("unscramble should say %q, and no more:\n%s", want, errOut)
 	}
 }
 
@@ -481,8 +661,29 @@ func TestScrambleMistakes(t *testing.T) {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("mistakes left files behind: %v %v", entries, err)
 	}
-	if _, errOut, code := run(t, "", "scramble", "-h"); code != 0 || !strings.Contains(errOut, "type a secret") {
+	if _, errOut, code := run(t, "", "scramble", "-h"); code != 0 || !strings.Contains(errOut, "type a secret") ||
+		!strings.Contains(flat(errOut), "Keep at least one shard where nobody else can read it, such as with you.") {
 		t.Fatalf("scramble -h: code %d, %s", code, errOut)
+	}
+	_, errOut, code := run(t, "", "unscramble", "-h")
+	for _, want := range []string{
+		"Usage: openxor unscramble SHARD... [--out DIR] [--skip-damaged]",
+		"openxor accepts what it rebuilds only if every shard you give confirms it.",
+		"Without such a shard, nothing stops them.",
+		"--skip-damaged leaves damaged shards out instead, and the check then rests on the other shards only.",
+		"-skip-damaged leave damaged shards out instead of refusing; the check then rests on the other shards only",
+	} {
+		if code != 0 || !strings.Contains(flat(errOut), want) {
+			t.Errorf("unscramble -h: code %d, and it should say %q:\n%s", code, want, errOut)
+		}
+	}
+	for _, old := range []string{"fingerprint", "fit together"} {
+		if strings.Contains(errOut, old) {
+			t.Errorf("unscramble -h says %q, as format 2 did:\n%s", old, errOut)
+		}
+	}
+	if out, _, code := run(t, "", "help"); code != 0 || !strings.Contains(out, "openxor unscramble SHARD... [--out DIR] [--skip-damaged]") {
+		t.Errorf("openxor help: code %d, and it should show --skip-damaged:\n%s", code, out)
 	}
 }
 
@@ -603,9 +804,11 @@ func TestMenuScramble(t *testing.T) {
 		// Scramble (3) a file (1), as 3 shards with any 2 rebuilding it (2),
 		// saved in this folder (Enter).
 		"3", "1", "taxes.pdf", "2", "",
-		// Unscramble (4): a file that isn't a shard, then shards 3 and 1, then
-		// save in restored.
-		"4", "notes.txt", "taxes.pdf.shard-3-of-3.oxs", "taxes.pdf.shard-1-of-3.oxs", "restored",
+		// Unscramble (4) a file that isn't a shard, which is refused, as the
+		// command refuses it. Then unscramble (4) shards 3 and 1, and save in
+		// restored.
+		"4", "notes.txt",
+		"4", "taxes.pdf.shard-3-of-3.oxs", "taxes.pdf.shard-1-of-3.oxs", "restored",
 		// Scramble (3) a typed secret (2) into another number (3) of shards: 4,
 		// with a number that's too big, then 3, needed to rebuild it; saved
 		// here. Then the secret, typed twice.
@@ -621,19 +824,26 @@ func TestMenuScramble(t *testing.T) {
 		"scramble a file or folder into shards (no vault needed)",
 		"unscramble: rebuild a file from its shards",
 		"Any 2 of the 3 rebuild taxes.pdf.",
-		"notes.txt isn't an openxor shard",
+		"Keep at least one shard where nobody else can read it, such as with you. Give it to unscramble with " +
+			"the others: the check that taxes.pdf wasn't changed rests on it.",
+		"If you kept a shard yourself, give that one too: the check that nothing was changed rests on a shard " +
+			"that nobody else has read.",
+		"openxor: notes.txt isn't an openxor shard",
 		"You've given 1 of the 2 shards it takes to rebuild this",
 		"Rebuilt taxes.pdf in memory. Which folder should it be saved in",
 		"Rebuilt taxes.pdf from 2 shards",
+		"Both shards you gave confirm it, each with its own one-time check.",
 		"Type a number from 2 to 4",
 		"Any 3 of the 4 rebuild your typed secret.",
 		"Rebuilt your typed secret from 3 shards:",
-		"It matches the fingerprint kept inside the shards, so they fit together.",
-		"That doesn't prove nobody holding shards changed it (white paper section 10).",
+		"All 3 shards you gave confirm it, each with its own one-time check.",
 	} {
-		if !strings.Contains(errOut, says) {
+		if !strings.Contains(flat(errOut), says) {
 			t.Errorf("the menu should say %q:\n%s", says, errOut)
 		}
+	}
+	if strings.Contains(errOut, "fingerprint") {
+		t.Errorf("the menu talks about a fingerprint, as format 2 did:\n%s", errOut)
 	}
 	if strings.Count(out, "my recovery phrase") != 1 || strings.Contains(errOut, "my recovery phrase") {
 		t.Errorf("the typed secret should be shown once, when it is rebuilt:\nstdout:\n%s\nstderr:\n%s", out, errOut)
@@ -653,21 +863,96 @@ func TestMenuUnscrambleMistakes(t *testing.T) {
 	t.Chdir(dir)
 	a := scrambleFile(t, writeFile(t, dir, "a.txt", "first"), "--shards", "3", "--required", "2", "--out", dir)
 	b := scrambleFile(t, writeFile(t, dir, "b.txt", "second"), "--out", dir)
-	// Unscramble (4): a missing file, a shard of a.txt, a shard of b.txt,
-	// the same shard of a.txt again, then an empty line to stop with too few.
-	// Then unscramble with nothing at all, which goes back, and quit (5).
-	s := newScript("4", "nowhere.oxs", a[0], b[0], a[0], "", "4", "", "5")
+	// Unscramble (4): a missing file, a shard of a.txt, the same shard of
+	// a.txt again, then an empty line to stop with too few. Then unscramble
+	// (4) a shard of a.txt and one of b.txt, which is refused: the menu never
+	// quietly leaves a shard out. Then unscramble with nothing at all, which
+	// goes back, and quit (5).
+	s := newScript("4", "nowhere.oxs", a[0], a[0], "", "4", a[0], b[0], "4", "", "5")
 	_, errOut, code := runScript(t, s)
 	if code != 0 {
 		t.Fatalf("menu: code %d\n%s", code, errOut)
 	}
 	for _, says := range []string{
 		"there's no file at nowhere.oxs",
-		"comes from a different scramble than",
 		"is shard 1 again, which you've already given",
 		"this needs 2 shards; you gave 1. It was scrambled into 3 shards",
+		"openxor: " + a[0] + " and " + b[0] + " come from different scrambles, so they can't be combined; give shards from one scramble only",
 	} {
 		if !strings.Contains(errOut, says) {
+			t.Errorf("the menu should say %q:\n%s", says, errOut)
+		}
+	}
+	if strings.Contains(errOut, "✓") {
+		t.Errorf("the menu rebuilt something:\n%s", errOut)
+	}
+}
+
+// TestMenuUnscrambleDamaged checks that the menu asks before leaving out a
+// damaged shard, stops if told to, and otherwise goes on as --skip-damaged
+// does.
+func TestMenuUnscrambleDamaged(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	content := "my will"
+	names := scrambleFile(t, writeFile(t, dir, "will.txt", content), "--shards", "3", "--required", "2", "--out", dir)
+	b := readBytes(t, names[1])
+	b[len(b)/2] ^= 1
+	if err := os.WriteFile(names[1], b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	makeFolder(t, "restored")
+	// Unscramble (4) the damaged shard, and stop (2). Then unscramble (4) it
+	// again, leave it out and go on (1), give shards 1 and 3, and save in
+	// restored. Then quit (5).
+	s := newScript("4", names[1], "2", "4", names[1], "1", names[0], names[2], "restored", "5")
+	_, errOut, code := runScript(t, s)
+	if code != 0 {
+		t.Fatalf("menu: code %d\n%s", code, errOut)
+	}
+	for _, says := range []string{
+		names[1] + " is damaged: its checksum doesn't match its contents, or it holds values no shard can have. " +
+			"openxor won't rebuild while a damaged shard is given, because it might be the shard the check rests on.",
+		"1) leave it out and go on: the check then rests on the other shards only",
+		"2) stop, and rebuild nothing",
+		"Stopped. Nothing was rebuilt.",
+		"Left out " + names[1] + ": it is damaged. The check now rests on the other shards only, so trust the " +
+			"result only if one of them reached you without anyone else reading it.",
+		"Both undamaged shards you gave confirm it, each with its own one-time check.",
+	} {
+		if !strings.Contains(flat(errOut), says) {
+			t.Errorf("the menu should say %q:\n%s", says, errOut)
+		}
+	}
+	if strings.Count(errOut, "✓ Rebuilt") != 1 || string(readBytes(t, filepath.Join("restored", "will.txt"))) != content {
+		t.Fatalf("the menu should rebuild will.txt once:\n%s", errOut)
+	}
+}
+
+// TestMenuKeepsChangedCopy checks that the menu ignores a file given only if
+// it is byte for byte the same as one already given. Here a copy of shard 1
+// whose own key was changed has the same header and shard bytes as shard 1,
+// so the menu keeps it, and unscramble refuses, because it confirms nothing.
+func TestMenuKeepsChangedCopy(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	names := scrambleFile(t, writeFile(t, dir, "will.txt", "my will"), "--shards", "3", "--required", "2", "--out", dir)
+	changed := writeFile(t, dir, "copy.oxs", string(readBytes(t, names[0])))
+	changeOwnKey(t, changed)
+	// Unscramble (4) shard 1, the changed copy of it, then shard 2. Then quit (5).
+	s := newScript("4", names[0], changed, names[1], "5")
+	_, errOut, code := runScript(t, s)
+	if code != 0 {
+		t.Fatalf("menu: code %d\n%s", code, errOut)
+	}
+	if strings.Contains(errOut, "again, which you've already given") || strings.Contains(errOut, "✓") {
+		t.Errorf("the menu ignored the changed copy, or rebuilt something:\n%s", errOut)
+	}
+	for _, says := range []string{
+		"openxor: no rebuild is confirmed by every shard you gave.",
+		fmt.Sprintf("Rebuilt from %s and %s: confirmed by %s and %s, but not by %s.", names[0], names[1], names[0], names[1], changed),
+	} {
+		if !strings.Contains(flat(errOut), says) {
 			t.Errorf("the menu should say %q:\n%s", says, errOut)
 		}
 	}

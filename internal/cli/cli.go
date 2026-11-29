@@ -40,7 +40,7 @@ Usage:
   openxor forget --no-preserve [--vault FILE] [--practice]
   openxor scramble [FILE or FOLDER] [--shards N --required K] [--out DIR]
                    [--rng PATH] [--standard-randomness]
-  openxor unscramble SHARD... [--out DIR]
+  openxor unscramble SHARD... [--out DIR] [--skip-damaged]
   openxor selftest [--harder] [--rng PATH]
   openxor version
 
@@ -67,7 +67,10 @@ to go through every step without deleting anything.
 scramble turns a file, a folder or a typed secret into shards to keep in
 different places, and unscramble rebuilds it from enough of them. Neither
 needs a vault. scramble makes the shards from hardware randomness, as generate
-makes pads, and the same --rng and --standard-randomness work for it.
+makes pads, and the same --rng and --standard-randomness work for it. Keep at
+least one shard where nobody else can read it: unscramble's check that
+nothing was changed rests on it. unscramble refuses damaged shards unless you
+add --skip-damaged.
 
 openxor is experimental and has not been independently audited.
 More: https://openxor.com

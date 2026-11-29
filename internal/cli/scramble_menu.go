@@ -3,7 +3,7 @@
 package cli
 
 import (
-	"bytes"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"os"
@@ -173,88 +173,150 @@ func currentFolder() string {
 // the menu. It asks for the shards, then runs the same code as openxor
 // unscramble, and asks where to save what it rebuilt.
 func (m *menu) unscramble() error {
-	fmt.Fprintln(m.stderr, "\nThis rebuilds a file, a folder or a typed secret from its shards. It needs no\nvault.")
-	shards, from, damaged, err := m.askShards()
+	fmt.Fprintln(m.stderr, "\nThis rebuilds a file, a folder or a typed secret from its shards. It needs no\n"+
+		"vault. If you kept a shard yourself, give that one too: the check that\n"+
+		"nothing was changed rests on a shard that nobody else has read.")
+	files, from, skipDamaged, err := m.askShards()
 	if err != nil {
 		return err
 	}
-	secret, err := rebuildSecret(shards, from, damaged, m.stderr)
+	// The files hold each shard's own key and checks, which are secret.
+	defer func() {
+		for _, b := range files {
+			clear(b)
+		}
+	}()
+	r, err := rebuildSecret(files, from, skipDamaged, m.stderr)
 	if err != nil {
 		return err
 	}
-	defer clear(secret.Content)
+	defer clear(r.secret.Content)
 	out := "."
-	if secret.Kind != shard.Text {
-		prompt := fmt.Sprintf("Rebuilt %s in memory. Which folder should it be saved in", secretLabel(secret))
+	if r.secret.Kind != shard.Text {
+		prompt := fmt.Sprintf("Rebuilt %s in memory. Which folder should it be saved in", secretLabel(r.secret))
 		if out, err = m.askFolder(prompt, currentFolder()); err != nil {
 			return err
 		}
 	}
-	return saveRebuilt(secret, shards[0], out, m.stdout, m.stderr)
+	return saveRebuilt(r, out, m.stdout, m.stderr)
 }
 
-// askShards asks for shard files, one or several at a time, until it has as
-// many different shards of one scramble as it takes to rebuild it, or an
-// empty line is typed. Files that aren't usable shards are explained and left
-// out; damaged ones are counted in the third result.
-func (m *menu) askShards() ([]shard.Shard, []string, int, error) {
-	var shards []shard.Shard
+// askShards asks for shard files, one or several at a time, until it has
+// shards of as many different numbers as it takes to rebuild what was
+// scrambled, or an empty line is typed. It returns the files, their paths,
+// and whether damaged ones are to be left out.
+//
+// It ignores a file only if every byte of it is the same as a file already
+// given (white paper section 10): leaving out any other file could leave out
+// the shard the check rests on. So it refuses a file that isn't a shard, is in
+// another format version, or comes from a different scramble than the first,
+// as the command does. For a damaged file it asks whether to go on without it,
+// which then works like --skip-damaged.
+func (m *menu) askShards() ([][]byte, []string, bool, error) {
+	var files [][]byte
 	var from []string
-	damaged := 0
+	skipDamaged := false
+	var first shard.Shard // the first file given that isn't damaged
+	firstPath := ""
 	numbers := map[int]bool{}
+	ok := false
+	defer func() {
+		if !ok {
+			for _, b := range files {
+				clear(b)
+			}
+		}
+	}()
 	prompt := "Which shards? Type the path of a shard file, or drag one or more into this\nwindow, then press Enter:\n> "
 	for {
 		typed, err := ask(m.c, m.stderr, prompt)
 		if err != nil {
-			return nil, nil, 0, err
+			return nil, nil, false, err
 		}
 		paths := typedPaths(typed)
 		if len(paths) == 0 {
-			if len(shards) == 0 && damaged == 0 {
-				return nil, nil, 0, errBack
+			if len(files) == 0 {
+				return nil, nil, false, errBack
 			}
-			return shards, from, damaged, nil
+			ok = true
+			return files, from, skipDamaged, nil
 		}
 		for _, path := range paths {
-			s, err := readShard(path)
-			switch {
-			case errors.Is(err, shard.ErrDamaged):
+			b, err := readShardFile(path)
+			if err != nil {
 				report(err, m.stderr)
-				damaged++
-				continue
-			case err != nil:
-				report(err, m.stderr)
-				continue
-			case len(shards) > 0 && s.Set != shards[0].Set:
-				fmt.Fprintf(m.stderr, "%s comes from a different scramble than %s, so openxor is leaving it out. Give shards from one scramble only.\n", path, from[0])
-				continue
-			case numbers[s.Number] && sameShard(shards, s):
-				fmt.Fprintf(m.stderr, "%s is shard %d again, which you've already given.\n", path, s.Number)
 				continue
 			}
-			shards = append(shards, s)
+			// Only the header fields are needed here.
+			s, err := shard.Parse(b)
+			s.Clear()
+			switch {
+			case errors.Is(err, shard.ErrDamaged):
+				if err := m.leaveOutDamaged(path); err != nil {
+					clear(b)
+					return nil, nil, false, err
+				}
+				skipDamaged = true
+			case err != nil:
+				clear(b)
+				return nil, nil, false, explainShard(path, err)
+			case firstPath != "" && s.Set != first.Set:
+				clear(b)
+				return nil, nil, false, friendly{differentScrambles(firstPath, path), nil}
+			case sameShard(files, b):
+				fmt.Fprintf(m.stderr, "%s is shard %d again, which you've already given.\n", path, s.Number)
+				clear(b)
+				continue
+			default:
+				if firstPath == "" {
+					first, firstPath = s, path
+				}
+				numbers[s.Number] = true
+			}
+			files = append(files, b)
 			from = append(from, path)
-			numbers[s.Number] = true
 		}
-		if len(shards) == 0 {
+		if firstPath == "" {
 			continue
 		}
-		k := shards[0].Required
-		if len(numbers) >= k {
-			return shards, from, damaged, nil
+		if len(numbers) >= first.Required {
+			ok = true
+			return files, from, skipDamaged, nil
 		}
-		prompt = fmt.Sprintf("You've given %d of the %d shards it takes to rebuild this. Give the next one, or\npress Enter on an empty line to stop:\n> ", len(numbers), k)
+		prompt = fmt.Sprintf("You've given %d of the %d shards it takes to rebuild this. Give the next one, or\npress Enter on an empty line to stop:\n> ", len(numbers), first.Required)
 	}
 }
 
-// sameShard reports whether shards already holds a shard identical to s.
-func sameShard(shards []shard.Shard, s shard.Shard) bool {
-	for _, t := range shards {
-		if t.Number == s.Number && t.Required == s.Required && t.Total == s.Total && t.Hardware == s.Hardware && bytes.Equal(t.Data, s.Data) {
-			return true
-		}
+// leaveOutDamaged asks, when the shard file at path is damaged, whether to
+// leave it out and go on, as --skip-damaged does. It returns errBack if not.
+func (m *menu) leaveOutDamaged(path string) error {
+	text := damagedText(path) + ". openxor won't rebuild while a damaged shard is given, because it might be " +
+		"the shard the check rests on."
+	i, err := choose(m.c, m.stderr, strings.Join(wrap(text, 78), "\n"), []string{
+		"leave it out and go on: the check then rests on the other shards only",
+		"stop, and rebuild nothing",
+	})
+	switch {
+	case err != nil:
+		return err
+	case i == 1:
+		fmt.Fprintln(m.stderr, "Stopped. Nothing was rebuilt.")
+		return errBack
 	}
-	return false
+	return nil
+}
+
+// sameShard reports whether files already holds a file with exactly the bytes
+// of b. Two shard files with the same header and shard bytes can still differ
+// in their own key and checks, so only a whole file that is the same counts as
+// given twice. The bytes are compared in constant time, because they include
+// the own key and checks, which are secret.
+func sameShard(files [][]byte, b []byte) bool {
+	same := 0
+	for _, f := range files {
+		same |= subtle.ConstantTimeCompare(f, b)
+	}
+	return same == 1
 }
 
 // typedPaths returns the file paths in a typed or dragged-in line. Dragging

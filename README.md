@@ -19,7 +19,7 @@ The trade-off is key distribution. Before two parties can communicate, the pad h
 - One-time polynomial MACs (Wegman–Carter, mod 2¹²⁷ − 1) to detect any change in transit.
 - Pads and shards made from hardware randomness on the computer you already have: timing jitter on every computer, `RDSEED` or `RNDRRS` where the processor has it, and a USB generator with `--rng`. Each source passes the NIST SP 800-90B health tests, goes through a Toeplitz extractor, and is mixed with the computer's own randomness. `openxor selftest` checks this computer's randomness and hardware sources, the published test results and how long unlocking takes.
 - Offline key exchange on USB sticks, SSDs, hard drives and SD cards. Each vault is password-locked (Argon2id, AES-256).
-- Files kept for yourself: `openxor scramble` turns a file, a folder or a typed secret into shards kept in different places: two by default, both required, or any number with `--shards` and `--required`. Every shard records whether hardware randomness made it, and `openxor unscramble` says so.
+- Files kept for yourself: `openxor scramble` turns a file, a folder or a typed secret into shards kept in different places: two by default, both required, or any number with `--shards` and `--required`. Every shard records whether hardware randomness made it, and `openxor unscramble` says so. Each shard also has its own one-time check, and `openxor unscramble` rebuilds the file only if every shard you give confirms it. If you keep one shard where nobody else can read it and give it with the others, the people holding the rest can't get a changed file past openxor, except with a chance far too small to matter.
 - One program for macOS, Windows and Linux. No network code, checked for every system openxor is built for; no accounts, no telemetry.
 - Go packages for use in other programs: `mac`, `message`, `shard` and `vault`.
 
@@ -69,7 +69,7 @@ The website's [how it works](https://openxor.com/how) page shows each step in di
 | `openxor status` | how much pad is left for each contact |
 | `openxor scramble FILE` | turn a file, folder or typed secret into shards made from hardware randomness: two by default, both required. A typed secret or a small file takes a moment; for a big file, openxor says how long it will take before it starts. --rng PATH adds a USB generator; --standard-randomness allows shards without hardware randomness, labelled not P = NP-proof |
 | `openxor scramble FILE --shards 3 --required 2` | three shards, any two rebuild the file |
-| `openxor unscramble SHARD...` | rebuild a file, folder or typed secret from enough of its shards, and show whether they are labelled as made from hardware randomness |
+| `openxor unscramble SHARD...` | rebuild a file, folder or typed secret from enough of its shards, if every shard you give confirms it with its own check, and show whether they are labelled as made from hardware randomness. It refuses damaged shards unless you add --skip-damaged |
 | `openxor selftest` | check that openxor works on this computer: the published results, messages, vaults and erasing, the randomness health tests, the hardware randomness it finds and how fast it is (--rng PATH checks a USB generator), and how long unlocking takes |
 | `openxor selftest --harder` | the same, but time unlocking with the --harder settings; run it on both computers before generating a pair of vaults with --harder |
 | `openxor forget NAME` | erase a contact's pads for good |
@@ -95,6 +95,9 @@ The password lock on each drive is ordinary encryption (Argon2id, AES-256). It s
 - One byte of pad per byte sent. A gigabyte covers years of text, or one gigabyte-sized file.
 - It hides what you say, not that you're talking or when.
 - If someone steals your drive, they can read unread and future messages once they have your password, or without it if a fast P = NP method ever exists. Messages already read stay safe, because their pad bytes are erased.
+- Shards keep a file secret. They stop the people holding some of them from changing it only if at least one shard you give `openxor unscramble` reached you without anyone else reading it, such as one you kept yourself. If every shard you give has been through someone else's hands, nothing stops them.
+- One made-up or changed shard is enough to make `openxor unscramble` refuse, because it doesn't guess which shard is bad. A damaged shard makes it refuse too, unless you add `--skip-damaged`.
+- Shards labelled "standard randomness" have no proven secrecy or checks. Section 4.4 of the white paper sets out why the checks of shards made from hardware randomness hold, but nobody outside the project has checked that argument yet.
 - USB sticks, SSDs and SD cards can keep stray old copies of erased bytes. Destroy old drives physically.
 - Malware on your computer beats any cipher. Use a machine you trust.
 
