@@ -96,7 +96,7 @@ The password lock on each drive is ordinary encryption (Argon2id, AES-256). It s
 - It hides what you say, not that you're talking or when.
 - If someone steals your drive, they can read unread and future messages once they have your password, or without it if a fast P = NP method ever exists. Messages already read stay safe, because their pad bytes are erased.
 - Shards keep a file secret. They stop the people holding some of them from changing it only if at least one shard you give `openxor unscramble` reached you without anyone else reading it, such as one you kept yourself. If every shard you give has been through someone else's hands, nothing stops them.
-- One made-up or changed shard is enough to make `openxor unscramble` refuse, because it doesn't guess which shard is bad. A damaged shard makes it refuse too, unless you add `--skip-damaged`.
+- One made-up or changed shard can be enough to make `openxor unscramble` refuse, because it doesn't guess which shard is bad. If every shard you give still confirms the rebuilt file, it rebuilds the file anyway, and points out any shard that fails a second check. A damaged shard makes it refuse too, unless you add `--skip-damaged`.
 - Shards labelled "standard randomness" have no proven secrecy or checks. Section 4.4 of the white paper sets out why the checks of shards made from hardware randomness hold, but nobody outside the project has checked that argument yet.
 - USB sticks, SSDs and SD cards can keep stray old copies of erased bytes. Destroy old drives physically.
 - Malware on your computer beats any cipher. Use a machine you trust.
