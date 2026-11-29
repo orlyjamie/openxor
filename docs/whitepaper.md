@@ -836,6 +836,55 @@ Byte 0 of this block is `03`, and its coefficient is test pad byte 96, `d1`. So 
 
 **The shards.** Each shard file is `113 + L` bytes: 4,209 bytes, or 5,489 for `counting.bin`. Within a vector the headers differ only in the shard's number, shown here as `nn`: magic, version, flags, `k`, `n`, number, set ID and `L`. The file `notes.txt` 2-of-2 vector is labelled standard randomness (flags `00`); the others are labelled hardware randomness (flags `01`). `Need` is 4,224 bytes for 2 of 2, 8,512 for 3 of 5, 11,072 for `counting.bin` and 5,120 for 2 of 16. These are the first 16 shard bytes of each shard, after the header, and the SHA-256 of each whole file. `scripts/check_shard_vectors.py` checks that this list is exactly what it makes itself.
 
+```
+typed secret, 2 of 2  4f585331 03 01 02 02 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
+  shard 1  d2fa6abe321d141650be27410bc4d78c  44bf5e4073021b3ce6e1538c457ad2d032c37a7e364523fbc3697688d2537f3d
+  shard 2  baefe867643a282ca0679621830f1663  23bf48dbcae175a91d23159c23adeee0111a4e7d38c019b8b1bdef8075d8e641
+
+typed secret, 3 of 5  4f585331 03 01 03 05 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
+  shard 1  1178532091bef78874996bbd8744ea85  25654fe7c591854b5c49c92b4b7e603c550c979073760e33b92e9522de53e991
+  shard 2  3b65395a616d223157f5956c314a7761  d7a6d7d9265e193a4f39892bf5948ae7d67edfe49afb3f5f6e741c1632399117
+  shard 3  291d7e7af0d3d5b9236cb6b0c57afcc4  b75e4e44504a12bebd682f434731e4ab306f74d85998f922e4251cbd84207465
+  shard 4  03a8f4dcb9f2358a64acb3f5056b21e2  3a3c8c669d7cd660ca5728bed532025cee9c9c6befdafa321b85ad457a588dbf
+  shard 5  11d0b3fc284cc20210359029f15baa47  63140d5db45762b0aff2118b2f6703219a5b5e15f31e9576ef96fd813265c003
+
+file notes.txt, 2 of 2  4f585331 03 00 02 02 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
+  shard 1  d0f310d14678673824c61b2e78b0b6ac  2299d7560337b0990ff01ebab08f0a7a3048200340370e849cd744aa2796ee69
+  shard 2  b8e69208105f5b02d41faa4ef07b7743  507a58d464cc2a319b6f854437f45232003ae69349997de25a86513141b5a610
+
+file notes.txt, 3 of 5  4f585331 03 01 03 05 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
+  shard 1  1371294fe5db84a600e157d2f4308ba5  2dc44e31d378b6bdbf4c760504ffa9b380e84fd3131b841b43b46183243633d6
+  shard 2  396c43351508511f238da903423e1641  2c27fd74ab41f5c4bf3d945f5d0e2164547a1b3de66cb5acd7b7a04c7bc961a1
+  shard 3  2b14041584b6a69757148adfb60e9de4  40570ac8dd27e7f443e2b28044a60a93264ef5756de2ddbaa9af600376001586
+  shard 4  01a18eb3cd9746a410d48f9a761f40c2  78e4f0312fa0cd9b72cd5d4aa2b9630a01058c9ae961f34da9d7845dbd977434
+  shard 5  13d9c9935c29b12c644dac46822fcb67  07f9a80da6ad8c8a0d13c84e893fa40fad3ab9566951f6e9a0bec24f19b02dc0
+
+file counting.bin, 3 of 5  4f585331 03 01 03 05 nn 000102030405060708090a0b0c0d0e0f 0015000000000000
+  shard 1  79bcb085a6bb948c90c7d57ad1373858  67545522a505be647c9eeb44191c6f46b06ef20a8741f8c9759fbdf39365b571
+  shard 2  8a64283007b40af72776be5200ef72c7  e18da3c801368b74de863910da8654774922e08517c53db0c538e1a4d9724c9b
+  shard 3  f2d4fbdad461ea12d9d6454ab8b6c28c  48d3d983e56054568bc00fa350217c7ba2368af6004ecc2556aed7c98a0fd253
+  shard 4  fb9000a780762a697276fa02b3bb55b3  72b4a7dac7843a66a2f39a67b55b8c92b801a3edf46a5dd9e7de2d3d38899578
+  shard 5  8320d34d53a3ca8c8cd6011a0be2e5f8  001ffa02754a1c57d779822cd57558b91f7030bcc2043873846c06b5541536d9
+
+typed secret, 2 of 16  4f585331 03 01 02 10 nn 000102030405060708090a0b0c0d0e0f 0010000000000000
+  shard  1  015e8419407f9d6f507dc9158e1ea067  c0f6520336185d8f0712ae3ccce9d87261db03f6547a4462f64c70cf49362641
+  shard  2  07bc2f3280fe21dea0fa518992a0f8ae  11f925ed56ba75ffc1e68b0dcdf17949b05233231c09b5b56ac7aa007e329038
+  shard  3  05e2bf2bc081bcb1f087d0fd6fca39e9  8c7feffb4877200f0462198bcf7474013784c6c3402c86b053d22c47fdac80de
+  shard  4  0b6362641be742a75bef7aaaaac74827  e882f11edc8451492fcd96b77b7be4741b7f28f22c148f1a0389ac1f0e7489a2
+  shard  5  093df27d5b98dfc80b92fbde57ad8960  b8f6965043fe51565c442635989118d9fe705434330c25fdeaf4417fec67327e
+  shard  6  0fdf59569b196379fb1563424b13d1a9  e4c484b6c491e9372ba486f681eb0b1609d1bec1bb8a3ce8344a6fd216a9c812
+  shard  7  0d81c94fdb66fe16ab68e236b67910ee  f3a485b426702122f14467f8f0839502db71e999749aa22c4599e24451e6f176
+  shard  8  13c6f8c836d58455b6c52cecda09332e  5310728b45c0aa2ea8a859dd1b5e4b0bcd042fc7f51de1985b8370e40678193d
+  shard  9  119868d176aa193ae6b8ad982763f269  b8ff5569157db1f55128aec1a24794d6b573b7da93f4080c07ab37bac5caa0af
+  shard 10  177ac3fab62ba58b163f35043bddaaa0  fb0fdde9a8119c6dd6c419a5481dcc432d66b77c4ec3908cfbd717bf4e4cfebc
+  shard 11  152453e3f65438e44642b470c6b76be7  6108ead331031b017c5ab53f0291bfa66fe4db43473a587efa033dbe15f260f7
+  shard 12  1ba58eac2d32c6f2ed2a1e2703ba1a29  d07e1968d3f233f0032f8725511f3a52a741681cde9a170891004db61c4a6a81
+  shard 13  19fb1eb56d4d5b9dbd579f53fed0db6e  3673054bcda681fb23ea2f08ec1516eb91f572a99e0b9ac53fff5885b3531ba5
+  shard 14  1f19b59eadcce72c4dd007cfe26e83a7  fe7d105ac8b82fd40937f7b1b2814ddc50e8437e0756a7526cbaa2af28193ef7
+  shard 15  1d472587edb37a431dad86bb1f0442e0  6439e9f13e8429fac6ce2bed688368d1089fb01a89e3d8b718b37b76000aa3b0
+  shard 16  2397d78b6cb113aa779180603a8ec53c  912bca6778133134e4a304ee4c3c457dc729bba5b0da900d2df66c4769f30b5a
+```
+
 **The negative cases.** There are 39: 17 for the typed secret's 2-of-2 vector, 13 for its 3-of-5 vector, 2 for each of the next three and 3 for the 2-of-16 vector. 11 must be accepted, giving back the vector's own secret and naming exactly the shards that were changed: one in 5 of them, none in the others. The other 28 must be refused: 6 as a mismatch, 4 as a disagreement, 5 as a conflict, 4 as damaged, 4 as too few shards, 2 as shards of different scrambles, and 1 each as not a shard, another version and a format error. Between them they give shards with their shard bytes, own key, own check or naming check changed; a shard renumbered as another; every label changed, or just one; other settings in one header; a shard of another vector with the same set ID; a shard given twice, or with a copy that has another own key; damaged and cut files, refused, or left out with `--skip-damaged`; a file that isn't a shard, a version 2 shard and an own key with its top bit set; no files at all; whole files from a block of an unknown kind, which every file confirms; and honest shards in other orders and subsets.
 
 **The file.** It is one JSON object. Byte strings are lowercase hexadecimal, and numbers are JSON integers. Positions count from 0 in the order the files are given, damaged ones included, and every list of positions is in increasing order. A key that the tables below give only for some cases is absent in the others.
