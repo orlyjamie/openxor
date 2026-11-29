@@ -177,8 +177,15 @@ jobs:
       - name: Check the extractor's known answers with Python
         run: python3 -I scripts/check_extractor.py
 
-      # The same, for the shard format (white paper section 10 and appendix A.4):
-      # every byte of every shard file, and a rebuild from every combination of shards.
+      # The shard checker's own tests, which need no vectors file: the white paper's known
+      # answers, honest shards rebuilding the file, and forged or changed shards refused
+      # without an honest shard named.
+      - name: Check the shard checker with its self-test
+        run: python3 -I scripts/check_shard_vectors.py --self-test
+
+      # The same, for the shard format (white paper section 10 and appendix A.4): every
+      # byte of every shard file, a rebuild from every combination of shards, and every
+      # negative case run through the checker's own unscramble.
       - name: Check the shard test vectors with Python
         run: python3 -I scripts/check_shard_vectors.py
 
