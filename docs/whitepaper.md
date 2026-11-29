@@ -664,7 +664,7 @@ The check that a tag is on `main` and tested runs inside the workflow, so it cat
 
 ## Appendix A. Test vectors
 
-These known-answer tests let anyone check an implementation of the one-time MAC (section 4.2), the message format (section 7) and the shard format (section 10) against openxor's. Every byte of every MAC and message vector is in `internal/vectors/testdata/vectors.json` in the [repository](https://github.com/orlyjamie/openxor/blob/main/internal/vectors/testdata/vectors.json), and every byte of every shard vector is in `shard/testdata/vectors.json`, also in the [repository](https://github.com/orlyjamie/openxor/blob/main/shard/testdata/vectors.json). That file holds shard format 2's vectors until format 3 is built (A.4). openxor's Go tests check them on every change, and so do `scripts/check_vectors.py` and `scripts/check_shard_vectors.py`, second implementations in Python written from this paper alone (for the format 2 shard vectors, from Draft 0.4.1 of it); `openxor selftest` checks the MAC and message vectors on the user's own computer. Byte strings are hexadecimal, and numbers stored in several bytes are little-endian, as everywhere in openxor.
+These known-answer tests let anyone check an implementation of the one-time MAC (section 4.2), the message format (section 7) and the shard format (section 10) against openxor's. Every byte of every MAC and message vector is in `internal/vectors/testdata/vectors.json` in the [repository](https://github.com/orlyjamie/openxor/blob/main/internal/vectors/testdata/vectors.json), and every byte of every shard vector is in `shard/testdata/vectors.json`, also in the [repository](https://github.com/orlyjamie/openxor/blob/main/shard/testdata/vectors.json). That file holds shard format 3's vectors (A.4). openxor's Go tests check them on every change, and so do `scripts/check_vectors.py` and `scripts/check_shard_vectors.py`, second implementations in Python written from this paper alone (for the format 2 shard vectors, from Draft 0.4.1 of it); `openxor selftest` checks the MAC and message vectors on the user's own computer. Byte strings are hexadecimal, and numbers stored in several bytes are little-endian, as everywhere in openxor.
 
 ### A.1 The test pad
 
@@ -803,9 +803,9 @@ message           SHA-256 21852739bc8fc60e5af2eea6a0e9ba5a78a445358b78a3798b4867
 
 ### A.4 Shards
 
-Shard format 3 (section 10) is not built yet, so its vectors don't exist yet. This section sets out exactly what `shard/testdata/vectors.json` will hold for it, so that openxor's Go code, which will write the file, and `scripts/check_shard_vectors.py`, which will check every byte of it again in Python from this paper alone, follow the same layout. Until then, the file holds the four format 2 vectors listed in [Draft 0.4.1](https://github.com/orlyjamie/openxor/blob/a9140b3af1ce785fd12cc13ba9a7a998d943e1f6/docs/whitepaper.md#a4-shards), and the Python script checks them against that draft.
+This section sets out exactly what `shard/testdata/vectors.json` holds for shard format 3 (section 10), so that openxor's Go code, which writes the file, and `scripts/check_shard_vectors.py`, which checks every byte of it again in Python from this paper alone, follow the same layout. The four format 2 vectors are listed in [Draft 0.4.1](https://github.com/orlyjamie/openxor/blob/a9140b3af1ce785fd12cc13ba9a7a998d943e1f6/docs/whitepaper.md#a4-shards).
 
-**How the vectors are made.** The set ID of every vector is `000102030405060708090a0b0c0d0e0f`. The `Need(secret, k, n)` random bytes that scramble reads are test pad bytes 0 to `Need − 1` (A.1), in the order section 10 gives: the naming keys, the check pads, the coefficients, then the own keys. The test pad isn't random, so shards made from it must never be used for real secrets. The planned vectors are the typed secret `Hasta la vista, baby` and the file `notes.txt`, holding `I'll be back.` and a line feed, each into 2 shards with both required and into 5 shards with any 3 rebuilding it, as in format 2, with the file's 2-of-2 vector labelled standard randomness and the others hardware randomness; a file whose block is longer than 4,096 bytes; and a typed secret into 16 shards, any 2 of which rebuild it.
+**How the vectors are made.** The set ID of every vector is `000102030405060708090a0b0c0d0e0f`. The `Need(secret, k, n)` random bytes that scramble reads are test pad bytes 0 to `Need − 1` (A.1), in the order section 10 gives: the naming keys, the check pads, the coefficients, then the own keys. The test pad isn't random, so shards made from it must never be used for real secrets. The vectors are the typed secret `Hasta la vista, baby` and the file `notes.txt`, holding `I'll be back.` and a line feed, each into 2 shards with both required and into 5 shards with any 3 rebuilding it, as in format 2, with the file's 2-of-2 vector labelled standard randomness and the others hardware randomness; the file `counting.bin`, holding the 5,000 bytes 0, 1, 2, … 255, 0, 1, … in turn, into 5 shards with any 3 rebuilding it, labelled hardware randomness, whose block of 5,376 bytes is longer than 4,096; and the typed secret into 16 shards, any 2 of which rebuild it, labelled hardware randomness. Every vector has negative cases. The first vector's last one gives whole files, made as scramble would from the same randomness but from a block whose kind byte is 7, which every file confirms and which must be refused with a format error.
 
 **One block, worked through.** In the typed secret's 2-of-2 vector, `n = 2` and `L = 4096`, so the naming keys start at byte 4,000 of the block and the check pads at byte 4,064. Its 4,224 random bytes are the naming keys, test pad bytes 0 to 63; the check pads, bytes 64 to 95; the 4,096 coefficients, bytes 96 to 4,191; and the own keys, bytes 4,192 to 4,223. Neither pad has its top bit set, so both are stored as read:
 
@@ -876,12 +876,12 @@ Byte 0 of this block is `03`, and its coefficient is test pad byte 96, `d1`. So 
 
 | Key | Type | Contents |
 |---|---|---|
-| `file` | bytes | a whole file, given as it is |
+| `file` | bytes | a whole file, given as it is; an object with `file` has no other key |
 | `shard` | integer | start from the `file` of the shard with this number |
 | `vector` | integer | only with `shard`, when the shard is from another vector: that vector's position in `vectors`, counting from 0 |
 | `edits` | list | changes, applied in order, each `{"offset": o, "bytes": b}`: write the bytes `b` over the file from offset `o`, where `o` plus the length of `b` is at most the file's length; absent means none |
 | `cut` | integer | if present, keep only this many bytes, after the edits |
-| `checksum` | text | `keep`, the default, or `recompute`: after the edits and the cut, set the last 32 bytes to the SHA-256 of everything before them, as someone changing a file on purpose could |
+| `checksum` | text | in every object with `shard`: `keep`, to leave the last 32 bytes as they are after the edits and the cut, or `recompute`, to set them to the SHA-256 of everything before them, as someone changing a file on purpose could |
 
 **The outcome:**
 

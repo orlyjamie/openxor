@@ -999,8 +999,7 @@ func TestChecksNeverPrint(t *testing.T) {
 		shard  Shard
 		shards []Shard
 	}
-	verbs := []string{"%v", "%+v", "%#v", "%s", "%x", "%X", "%q", "%d", "%T", "%p", "%t"}
-	show := func(xs ...any) string {
+	show := func(verbs []string, xs ...any) string {
 		var out bytes.Buffer
 		for _, verb := range verbs {
 			for _, x := range xs {
@@ -1011,18 +1010,24 @@ func TestChecksNeverPrint(t *testing.T) {
 		fmt.Fprintln(&out, xs...)
 		return out.String()
 	}
-	direct := show(sh, &sh, []Shard{sh}, []*Shard{&sh}, sh.checks(), *sh.checks())
+	// The usual verbs, and ones that don't suit a Shard, which make fmt
+	// print what it can by reflection.
+	usual := []string{"%v", "%+v", "%#v", "%s", "%x", "%X", "%q", "%d"}
+	odd := []string{"%T", "%p", "%t", "%c", "%U", "%e"}
+	c := sh.checks()
 	// The function that holds the checks, printed as a value.
 	var checksFunc any = sh.checks
-	inside := show(holder{sh, []Shard{sh}}, &holder{shard: sh}, checksFunc)
+	direct := show(usual, sh, &sh, []Shard{sh}, []*Shard{&sh}, c, &c)
+	all := direct + show(odd, sh, &sh, []Shard{sh}, c, &c) +
+		show(append(usual, odd...), holder{sh, []Shard{sh}}, &holder{shard: sh}, checksFunc)
 	parts := []struct {
 		name    string
 		b       []byte
 		printed string
 	}{
-		{"own key", ownOf(files[0]), direct + inside},
-		{"own check", tauOf(files[0]), direct + inside},
-		{"naming check", sigmaOf(files[0]), direct + inside},
+		{"own key", ownOf(files[0]), all},
+		{"own check", tauOf(files[0]), all},
+		{"naming check", sigmaOf(files[0]), all},
 		{"shard bytes", dataOf(files[0])[:16], direct},
 	}
 	for _, p := range parts {

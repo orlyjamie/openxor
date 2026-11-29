@@ -218,12 +218,12 @@ type Shard struct {
 	// anything else that prints values by reflection shows only as an
 	// address. MarshalBinary writes them, so that a shard read with Parse is
 	// written back the same.
-	checks func() *checks
+	checks func() checks
 }
 
 // hide returns a function that returns c, for Shard.checks.
-func hide(c *checks) func() *checks {
-	return func() *checks {
+func hide(c checks) func() checks {
+	return func() checks {
 		return c
 	}
 }
@@ -243,8 +243,20 @@ func (s Shard) Format(f fmt.State, verb rune) {
 // its own key r, its own check τ and its naming check σ (white paper section
 // 10). Whoever sees them, and knows the block, could work out the own key, so
 // they must never be shown or logged. A checks value prints only a
-// placeholder, whatever the format.
-type checks [ChecksSize]byte
+// placeholder, whatever the format, and holds the bytes only through a
+// pointer, which fmt shows as an address even when it can't use the
+// placeholder, as for %p.
+type checks struct {
+	b *[ChecksSize]byte
+}
+
+// newChecks returns checks holding a copy of b, which must be ChecksSize
+// bytes.
+func newChecks(b []byte) checks {
+	c := checks{b: new([ChecksSize]byte)}
+	copy(c.b[:], b)
+	return c
+}
 
 // hiddenChecks is what a checks value prints instead of its bytes.
 const hiddenChecks = "[shard checks hidden]"
@@ -269,7 +281,7 @@ func (checks) Format(f fmt.State, verb rune) {
 func (s *Shard) Clear() {
 	clear(s.Data)
 	if s.checks != nil {
-		clear(s.checks()[:])
+		clear(s.checks().b[:])
 	}
 }
 
@@ -1080,8 +1092,7 @@ func Scramble(s Secret, required, total int, r Randomness) ([]Shard, error) {
 	shards := make([]Shard, total)
 	ownAt := HeaderSize + length
 	for i, f := range files {
-		c := new(checks)
-		copy(c[:], f[ownAt:ownAt+ChecksSize])
+		c := newChecks(f[ownAt : ownAt+ChecksSize])
 		// The shard bytes stay where they are, and the rest of the file is
 		// cleared.
 		clear(f[:HeaderSize])
@@ -1195,8 +1206,7 @@ func Parse(b []byte) (Shard, error) {
 	if err != nil {
 		return Shard{}, err
 	}
-	c := new(checks)
-	copy(c[:], b[HeaderSize+p.length:HeaderSize+p.length+ChecksSize])
+	c := newChecks(b[HeaderSize+p.length : HeaderSize+p.length+ChecksSize])
 	return Shard{
 		Set:      p.set,
 		Required: p.k,
@@ -1224,7 +1234,7 @@ func (s Shard) MarshalBinary() ([]byte, error) {
 	copy(b[HeaderSize:], s.Data)
 	sumAt := HeaderSize + length + ChecksSize
 	if s.checks != nil {
-		copy(b[HeaderSize+length:sumAt], s.checks()[:])
+		copy(b[HeaderSize+length:sumAt], s.checks().b[:])
 	}
 	sum := sha256.Sum256(b[:sumAt])
 	copy(b[sumAt:], sum[:])
