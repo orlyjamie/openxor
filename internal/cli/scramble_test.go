@@ -152,6 +152,38 @@ func TestScrambleAndUnscrambleAFile(t *testing.T) {
 	}
 }
 
+// TestScrambleClearsShards checks that once scramble has saved the shards, it
+// sets to zero everything it held of them: the shard bytes, and each shard's
+// own key, own check and naming check, which are secret (white paper section
+// 10, scramble step 9).
+func TestScrambleClearsShards(t *testing.T) {
+	var made []shard.Shard
+	saved := madeShards
+	madeShards = func(shards []shard.Shard) { made = shards }
+	t.Cleanup(func() { madeShards = saved })
+	dir := t.TempDir()
+	names := scrambleFile(t, writeFile(t, dir, "keys.txt", randomText(t, 2000)), "--shards", "3", "--required", "2", "--out", dir)
+	if len(made) != 3 || len(names) != 3 {
+		t.Fatalf("scramble made %d shards and listed %d files, want 3 of each", len(made), len(names))
+	}
+	for i, s := range made {
+		// MarshalBinary writes the shard bytes and the checks as the shard
+		// holds them, between the header and the checksum.
+		b, err := s.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held := b[shard.HeaderSize : len(b)-shard.SumSize]; !bytes.Equal(held, make([]byte, len(held))) {
+			t.Errorf("shard %d: scramble left its shard bytes or checks in memory", i+1)
+		}
+		// The saved file holds them, so they weren't zero to begin with.
+		f := readBytes(t, names[i])
+		if kept := f[shard.HeaderSize : len(f)-shard.SumSize]; bytes.Equal(kept, make([]byte, len(kept))) {
+			t.Errorf("%s holds only zeros", names[i])
+		}
+	}
+}
+
 func TestSpareShards(t *testing.T) {
 	dir := t.TempDir()
 	content := randomText(t, 100000)
@@ -318,17 +350,22 @@ func TestDeliberatelyChangedShard(t *testing.T) {
 		t.Fatalf("three shards, one changed: code %d, %s", code, errOut)
 	}
 	t.Logf("unscramble with a changed shard and two others printed:\n%s", errOut)
-	for _, want := range []string{
-		names[1] + " isn't exactly as scramble made it: it fails a second check, whose key is inside the rebuilt " +
-			"file. Every shard you gave confirmed the rebuilt file, this one included, so the change didn't affect it.",
-		"All 3 shards you gave confirm it, each with its own one-time check.",
-	} {
+	// What it says about shard 2 holds only if one of the shards given reached
+	// you unread, so it comes after the confirmation, and says so itself.
+	confirmed := "All 3 shards you gave confirm it, each with its own one-time check."
+	named := names[1] + " confirmed the rebuilt file, like every shard you gave, but it fails a second check, whose " +
+		"key is inside the rebuilt file. So if at least one of the shards you gave reached you without anyone else " +
+		"reading it, this shard isn't exactly as scramble made it, but the change didn't affect the rebuilt file."
+	for _, want := range []string{confirmed, named} {
 		if !strings.Contains(flat(errOut), want) {
 			t.Errorf("unscramble should say %q:\n%s", want, errOut)
 		}
 	}
+	if strings.Index(flat(errOut), named) < strings.Index(flat(errOut), confirmed) {
+		t.Errorf("unscramble should name the shard after saying what confirms the rebuilt file:\n%s", errOut)
+	}
 	for _, honest := range []string{names[0], names[2]} {
-		if strings.Contains(errOut, honest+" isn't exactly") {
+		if strings.Contains(flat(errOut), honest+" confirmed the rebuilt file") {
 			t.Errorf("unscramble named %s, which wasn't changed:\n%s", honest, errOut)
 		}
 	}
@@ -805,16 +842,18 @@ func TestMenuScramble(t *testing.T) {
 		// saved in this folder (Enter).
 		"3", "1", "taxes.pdf", "2", "",
 		// Unscramble (4) a file that isn't a shard, which is refused, as the
-		// command refuses it. Then unscramble (4) shards 3 and 1, and save in
-		// restored.
+		// command refuses it. Then unscramble (4) shards 3 and 1, which are
+		// enough, rebuild from those (Enter) when asked for a shard kept
+		// unread, and save in restored.
 		"4", "notes.txt",
-		"4", "taxes.pdf.shard-3-of-3.oxs", "taxes.pdf.shard-1-of-3.oxs", "restored",
+		"4", "taxes.pdf.shard-3-of-3.oxs", "taxes.pdf.shard-1-of-3.oxs", "", "restored",
 		// Scramble (3) a typed secret (2) into another number (3) of shards: 4,
 		// with a number that's too big, then 3, needed to rebuild it; saved
 		// here. Then the secret, typed twice.
 		"3", "2", "3", "4", "9", "3", "", "my recovery phrase", "my recovery phrase",
-		// Unscramble (4) three shards dragged in together, then quit (5).
-		"4", "secret.shard-4-of-4.oxs secret.shard-2-of-4.oxs 'secret.shard-1-of-4.oxs'", "5",
+		// Unscramble (4) three shards dragged in together, then, when asked
+		// for a shard kept unread, the fourth. Then quit (5).
+		"4", "secret.shard-4-of-4.oxs secret.shard-2-of-4.oxs 'secret.shard-1-of-4.oxs'", "secret.shard-3-of-4.oxs", "5",
 	)
 	out, errOut, code := runScript(t, s)
 	if code != 0 {
@@ -830,13 +869,15 @@ func TestMenuScramble(t *testing.T) {
 			"that nobody else has read.",
 		"openxor: notes.txt isn't an openxor shard",
 		"You've given 1 of the 2 shards it takes to rebuild this",
+		"You've given enough shards to rebuild this. If you kept a shard yourself and haven't given it yet, give " +
+			"it now: the check rests on it. Or press Enter on an empty line to rebuild from these:",
 		"Rebuilt taxes.pdf in memory. Which folder should it be saved in",
 		"Rebuilt taxes.pdf from 2 shards",
 		"Both shards you gave confirm it, each with its own one-time check.",
 		"Type a number from 2 to 4",
 		"Any 3 of the 4 rebuild your typed secret.",
 		"Rebuilt your typed secret from 3 shards:",
-		"All 3 shards you gave confirm it, each with its own one-time check.",
+		"All 4 shards you gave confirm it, each with its own one-time check.",
 	} {
 		if !strings.Contains(flat(errOut), says) {
 			t.Errorf("the menu should say %q:\n%s", says, errOut)
@@ -903,9 +944,9 @@ func TestMenuUnscrambleDamaged(t *testing.T) {
 	}
 	makeFolder(t, "restored")
 	// Unscramble (4) the damaged shard, and stop (2). Then unscramble (4) it
-	// again, leave it out and go on (1), give shards 1 and 3, and save in
-	// restored. Then quit (5).
-	s := newScript("4", names[1], "2", "4", names[1], "1", names[0], names[2], "restored", "5")
+	// again, leave it out and go on (1), give shards 1 and 3, rebuild from
+	// those (Enter), and save in restored. Then quit (5).
+	s := newScript("4", names[1], "2", "4", names[1], "1", names[0], names[2], "", "restored", "5")
 	_, errOut, code := runScript(t, s)
 	if code != 0 {
 		t.Fatalf("menu: code %d\n%s", code, errOut)
@@ -939,8 +980,9 @@ func TestMenuKeepsChangedCopy(t *testing.T) {
 	names := scrambleFile(t, writeFile(t, dir, "will.txt", "my will"), "--shards", "3", "--required", "2", "--out", dir)
 	changed := writeFile(t, dir, "copy.oxs", string(readBytes(t, names[0])))
 	changeOwnKey(t, changed)
-	// Unscramble (4) shard 1, the changed copy of it, then shard 2. Then quit (5).
-	s := newScript("4", names[0], changed, names[1], "5")
+	// Unscramble (4) shard 1, the changed copy of it, then shard 2, and
+	// rebuild from those (Enter). Then quit (5).
+	s := newScript("4", names[0], changed, names[1], "", "5")
 	_, errOut, code := runScript(t, s)
 	if code != 0 {
 		t.Fatalf("menu: code %d\n%s", code, errOut)
@@ -955,6 +997,42 @@ func TestMenuKeepsChangedCopy(t *testing.T) {
 		if !strings.Contains(flat(errOut), says) {
 			t.Errorf("the menu should say %q:\n%s", says, errOut)
 		}
+	}
+}
+
+// TestMenuAsksForKeptShard checks that the menu doesn't rebuild as soon as it
+// has enough shards: someone who gives other people's shards first, one at a
+// time, is still asked for the shard they kept, which the check rests on.
+// Here shards 2, 3 and 4 of 5 are given first, then shard 1, the kept one.
+// The menu goes on asking until an empty line, and every shard given checks
+// the rebuild.
+func TestMenuAsksForKeptShard(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	names := writeShards(t, dir, shard.Secret{Kind: shard.Text, Content: []byte("my recovery phrase")}, 3, 5)
+	// Unscramble (4) shards 2, 3 and 4, one at a time, then shard 1 when
+	// asked for a kept shard, then rebuild (Enter). Then quit (5).
+	s := newScript("4", names[1], names[2], names[3], names[0], "", "5")
+	out, errOut, code := runScript(t, s)
+	if code != 0 {
+		t.Fatalf("menu: code %d\n%s", code, errOut)
+	}
+	ask := "You've given enough shards to rebuild this. If you kept a shard yourself and haven't given it yet, " +
+		"give it now: the check rests on it. Or press Enter on an empty line to rebuild from these:"
+	if got := strings.Count(flat(errOut), ask); got != 2 {
+		t.Errorf("the menu should ask for a kept shard after shard 4 and again after shard 1, not %d times:\n%s", got, errOut)
+	}
+	for _, says := range []string{
+		"You've given 2 of the 3 shards it takes to rebuild this",
+		"Rebuilt your typed secret from 3 shards:",
+		"All 4 shards you gave confirm it, each with its own one-time check.",
+	} {
+		if !strings.Contains(flat(errOut), says) {
+			t.Errorf("the menu should say %q:\n%s", says, errOut)
+		}
+	}
+	if strings.Count(out, "my recovery phrase") != 1 {
+		t.Errorf("the typed secret should be shown once, when it is rebuilt:\n%s", out)
 	}
 }
 

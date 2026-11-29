@@ -201,10 +201,13 @@ func (m *menu) unscramble() error {
 	return saveRebuilt(r, out, m.stdout, m.stderr)
 }
 
-// askShards asks for shard files, one or several at a time, until it has
-// shards of as many different numbers as it takes to rebuild what was
-// scrambled, or an empty line is typed. It returns the files, their paths,
-// and whether damaged ones are to be left out.
+// askShards asks for shard files, one or several at a time, until an empty
+// line is typed or it has shards of every number. Once it has enough to
+// rebuild what was scrambled, it says so, and asks for a shard the person kept
+// themselves, if they haven't given it yet: the check rests on a shard that
+// nobody else has read, and the shards given first may all have been through
+// other people's hands. It returns the files, their paths, and whether
+// damaged ones are to be left out.
 //
 // It ignores a file only if every byte of it is the same as a file already
 // given (white paper section 10): leaving out any other file could leave out
@@ -276,14 +279,19 @@ func (m *menu) askShards() ([][]byte, []string, bool, error) {
 			files = append(files, b)
 			from = append(from, path)
 		}
-		if firstPath == "" {
+		switch {
+		case firstPath == "":
 			continue
-		}
-		if len(numbers) >= first.Required {
+		case len(numbers) >= first.Total:
 			ok = true
 			return files, from, skipDamaged, nil
+		case len(numbers) >= first.Required:
+			prompt = "You've given enough shards to rebuild this. If you kept a shard yourself and\n" +
+				"haven't given it yet, give it now: the check rests on it. Or press Enter on an\n" +
+				"empty line to rebuild from these:\n> "
+		default:
+			prompt = fmt.Sprintf("You've given %d of the %d shards it takes to rebuild this. Give the next one, or\npress Enter on an empty line to stop:\n> ", len(numbers), first.Required)
 		}
-		prompt = fmt.Sprintf("You've given %d of the %d shards it takes to rebuild this. Give the next one, or\npress Enter on an empty line to stop:\n> ", len(numbers), first.Required)
 	}
 }
 

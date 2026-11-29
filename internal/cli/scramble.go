@@ -5,6 +5,7 @@ package cli
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/subtle"
 	"errors"
 	"flag"
 	"fmt"
@@ -60,8 +61,10 @@ without anyone else reading it, such as one you kept yourself, nobody holding
 the others can get a different file past openxor, except with a chance far too
 small to matter (white paper section 4.4). Without such a shard, nothing stops
 them. For shards labelled "standard randomness", the check is only as strong
-as that randomness. One made-up or changed shard is enough to make openxor
-refuse: it doesn't guess which shard is bad. It never overwrites anything.
+as that randomness. One made-up or changed shard can be enough to make openxor
+refuse: it doesn't guess which shard is bad. If every shard you give still
+confirms the rebuilt file, openxor rebuilds it, and points out any shard that
+fails a second check. It never overwrites anything.
 
 A damaged shard makes openxor refuse too, because it might be the shard the
 check rests on. --skip-damaged leaves damaged shards out instead, and the check
@@ -164,7 +167,7 @@ func (j scrambleJob) run(stdin io.Reader, stdout, stderr io.Writer) error {
 	// The randomness is checked before a secret is typed, so that nobody
 	// types one only to be told that nothing can be made. Until then, a
 	// typed secret counts as empty: the shards are the same size for any
-	// secret shorter than about 4 KB.
+	// secret of at most 4,086 − 48n bytes (white paper section 10).
 	if j.path == "" {
 		secret = shard.Secret{Kind: shard.Text}
 	}
@@ -197,11 +200,10 @@ func (j scrambleJob) run(stdin io.Reader, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		for _, s := range shards {
-			clear(s.Data)
-		}
-	}()
+	// Besides their shard bytes, the shards hold their own keys and checks,
+	// which are secret.
+	defer clearShards(shards)
+	madeShards(shards)
 	size := shard.Overhead + len(shards[0].Data)
 	fmt.Fprintf(stderr, "✓ Saved %d shards of %s each:\n", j.n, humanSize(uint64(size)))
 	for _, name := range names {
@@ -329,9 +331,7 @@ func (j scrambleJob) makeShards(s shard.Secret, need int, rnd padRandomness, nam
 		return nil, scrambleFailed(s, err, stopped)
 	}
 	if err := saveShards(names, shards, func() bool { return closed(stopped) }); err != nil {
-		for _, sh := range shards {
-			clear(sh.Data)
-		}
+		clearShards(shards)
 		if errors.Is(err, errInterrupted) {
 			return nil, scrambleFailed(s, err, stopped)
 		}
@@ -339,6 +339,19 @@ func (j scrambleJob) makeShards(s shard.Secret, need int, rnd padRandomness, nam
 	}
 	return shards, nil
 }
+
+// clearShards sets to zero the shard bytes of every shard, and its own key,
+// own check and naming check, once the shards are saved or can't be.
+func clearShards(shards []shard.Shard) {
+	for i := range shards {
+		shards[i].Clear()
+	}
+}
+
+// madeShards is called with the shards scramble made, once they are saved
+// and before they are cleared. It does nothing; tests replace it, to check
+// that nothing of the shards is left in memory afterwards.
+var madeShards = func([]shard.Shard) {}
 
 // scrambleFailed explains why making the shards of s stopped with err. No
 // shard file was saved.
@@ -844,8 +857,10 @@ func saveShards(names []string, shards []shard.Shard, stopped func() bool) error
 			return err
 		}
 		made = append(made, names[i])
+		// The file holds the shard's own key and checks, which are secret,
+		// so it is compared in constant time. Its length isn't secret.
 		back, err := os.ReadFile(names[i])
-		same := err == nil && bytes.Equal(back, b)
+		same := err == nil && len(back) == len(b) && subtle.ConstantTimeCompare(back, b) == 1
 		clear(b)
 		clear(back)
 		if err != nil {
@@ -943,17 +958,18 @@ func explainShard(path string, err error) error {
 // rebuilt is what unscramble rebuilt, and what it can say about it.
 type rebuilt struct {
 	secret   shard.Secret
-	used     int  // how many shards it was rebuilt from
-	checked  int  // how many shard files confirmed it: every file given that wasn't left out
-	skipped  bool // whether damaged files were left out
-	hardware bool // what the shards' label says
+	used     int      // how many shards it was rebuilt from
+	checked  int      // how many shard files confirmed it: every file given that wasn't left out
+	skipped  bool     // whether damaged files were left out
+	hardware bool     // what the shards' label says
+	named    []string // the shard files that fail their naming check
 }
 
 // rebuildSecret rebuilds what was scrambled from files, the shard files read
 // from the paths in from, as white paper section 10 says. It refuses if any
 // file is damaged, unless skipDamaged is set: then it leaves the damaged ones
-// out, and says so. It says which files aren't exactly as scramble made them.
-// It doesn't change files.
+// out, and says so. It notes which files fail their naming check, for
+// saveRebuilt to explain. It doesn't change files.
 func rebuildSecret(files [][]byte, from []string, skipDamaged bool, stderr io.Writer) (rebuilt, error) {
 	res, err := shard.Unscramble(files, shard.Options{SkipDamaged: skipDamaged})
 	for _, i := range res.Skipped {
@@ -978,11 +994,7 @@ func rebuildSecret(files [][]byte, from []string, skipDamaged bool, stderr io.Wr
 	}
 	r.hardware = s.Hardware
 	s.Clear()
-	for _, i := range res.Named {
-		say(stderr, fmt.Sprintf("%s isn't exactly as scramble made it: it fails a second check, whose key is "+
-			"inside the rebuilt file. Every %s confirmed the rebuilt file, this one included, so the change "+
-			"didn't affect it.", from[i], pick(r.skipped, "undamaged shard you gave", "shard you gave")))
-	}
+	r.named = pathsAt(from, res.Named)
 	return r, nil
 }
 
@@ -1019,8 +1031,36 @@ func saveRebuilt(r rebuilt, outDir string, stdout, stderr io.Writer) error {
 	for _, line := range wrap(confirmation(r), 76) {
 		fmt.Fprintln(stderr, "  "+line)
 	}
+	for _, path := range r.named {
+		for _, line := range wrap(namedShard(r, path), 76) {
+			fmt.Fprintln(stderr, "  "+line)
+		}
+	}
 	printLabel(stderr, r.hardware)
 	return nil
+}
+
+// namedShard says what it means that the shard file at path confirmed what r
+// holds but fails its naming check. That it was changed, and that the change
+// didn't affect what was rebuilt, holds only on the same condition as the
+// confirmation: white paper section 4.4, Theorem 2.
+func namedShard(r rebuilt, path string) string {
+	what := "the rebuilt file"
+	switch r.secret.Kind {
+	case shard.Text:
+		what = "the rebuilt secret"
+	case shard.Folder:
+		what = "the rebuilt folder"
+	}
+	text := fmt.Sprintf("%s confirmed %s, like every %s, but it fails a second check, whose key is inside %s. "+
+		"So if at least one of the %s reached you without anyone else reading it, this shard isn't exactly as "+
+		"scramble made it, but the change didn't affect %s",
+		path, what, pick(r.skipped, "undamaged shard you gave", "shard you gave"), what,
+		pick(r.skipped, "undamaged shards you gave", "shards you gave"), what)
+	if !r.hardware {
+		return text + ", unless someone can work out the standard randomness the shards were made from."
+	}
+	return text + "."
 }
 
 // confirmation says what it means that every shard file given, apart from any
