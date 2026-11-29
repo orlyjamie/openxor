@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -255,26 +256,25 @@ func TestScrambleRoundTrip(t *testing.T) {
 					t.Fatalf("shard %d has header %d of %d, number %d", i, sh.Required, sh.Total, sh.Number)
 				}
 			}
+			files := filesOf(t, shards)
 			subsets(n, k, func(c []int) {
-				var some []Shard
+				var some [][]byte
 				for _, i := range c {
-					some = append(some, shards[i])
+					some = append(some, files[i])
 				}
-				got, bad, err := Unscramble(some)
+				res, err := Unscramble(some, Options{})
 				if err != nil {
 					t.Fatalf("%q, %d of %d, shards %v: %v", s.Name, k, n, c, err)
 				}
-				if got.Kind != s.Kind || got.Name != s.Name || !bytes.Equal(got.Content, s.Content) || len(bad) != 0 {
+				if !sameSecret(res.Secret, s) || len(res.Named) != 0 || res.Tried != 1 {
 					t.Fatalf("%q, %d of %d: round trip changed the secret", s.Name, k, n)
 				}
 			})
 			// All the shards together, in reverse order, also work.
-			var all []Shard
-			for i := n - 1; i >= 0; i-- {
-				all = append(all, shards[i])
-			}
-			if got, bad, err := Unscramble(all); err != nil || !bytes.Equal(got.Content, s.Content) || len(bad) != 0 {
-				t.Fatalf("all %d shards: %v, %v", n, err, bad)
+			all := slices.Clone(files)
+			slices.Reverse(all)
+			if res, err := Unscramble(all, Options{}); err != nil || !sameSecret(res.Secret, s) || len(res.Named) != 0 {
+				t.Fatalf("all %d shards: %v, %v", n, err, res.Named)
 			}
 		}
 	}
@@ -299,7 +299,7 @@ func TestLengthIsHidden(t *testing.T) {
 		{Kind: Text, Content: []byte("a")},
 		{Kind: Text, Content: []byte(strings.Repeat("word ", 24))},
 		{Kind: File, Name: "key.pem", Content: random(t, 3000)},
-		{Kind: Folder, Name: "a much longer folder name than usual", Content: random(t, 4000)},
+		{Kind: Folder, Name: "a much longer folder name than usual", Content: random(t, 3900)},
 	}
 	for _, s := range short {
 		if got := size(s); got != MinLength {
@@ -384,9 +384,9 @@ func TestImpossibleHeadersAreDamaged(t *testing.T) {
 }
 
 func TestMixedSets(t *testing.T) {
-	a := scramble(t, Secret{Kind: Text, Content: []byte("one")}, 2, 3)
-	b := scramble(t, Secret{Kind: Text, Content: []byte("two")}, 2, 3)
-	_, _, err := Unscramble([]Shard{a[0], a[1], b[2]})
+	a := scrambleFiles(t, Secret{Kind: Text, Content: []byte("one")}, 2, 3)
+	b := scrambleFiles(t, Secret{Kind: Text, Content: []byte("two")}, 2, 3)
+	_, err := Unscramble([][]byte{a[0], a[1], b[2]}, Options{})
 	var mixed *MixedError
 	if !errors.As(err, &mixed) || mixed.First != 0 || mixed.Other != 2 {
 		t.Fatalf("got %v, want a MixedError for positions 0 and 2", err)
@@ -394,58 +394,61 @@ func TestMixedSets(t *testing.T) {
 }
 
 func TestTooFew(t *testing.T) {
-	shards := scramble(t, Secret{Kind: File, Name: "taxes.pdf", Content: []byte("1040")}, 3, 5)
+	files := scrambleFiles(t, Secret{Kind: File, Name: "taxes.pdf", Content: []byte("1040")}, 3, 5)
 	// The same shard given twice counts once.
-	_, _, err := Unscramble([]Shard{shards[4], shards[1], shards[4]})
+	_, err := Unscramble([][]byte{files[4], files[1], files[4]}, Options{})
 	var few *TooFewError
 	if !errors.As(err, &few) || few.Required != 3 || few.Total != 5 || few.Given != 2 {
 		t.Fatalf("got %v (%+v), want a TooFewError: 3 of 5 needed, 2 given", err, few)
 	}
-	if _, _, err := Unscramble(nil); !errors.As(err, &few) {
+	if _, err := Unscramble(nil, Options{}); !errors.As(err, &few) {
 		t.Fatalf("no shards: got %v", err)
 	}
 }
 
-func TestConflicts(t *testing.T) {
+func TestShardSettings(t *testing.T) {
 	shards := scramble(t, Secret{Kind: Text, Content: []byte("hello")}, 2, 3)
-	changed := shards[1]
-	changed.Data = bytes.Clone(changed.Data)
-	changed.Data[0] ^= 1
-	var conflict *ConflictError
-	if _, _, err := Unscramble([]Shard{shards[0], shards[1], changed}); !errors.As(err, &conflict) || conflict.First != 1 || conflict.Other != 2 {
-		t.Fatalf("two different shards 2: got %v", err)
-	}
 	other := shards[1]
 	other.Total = 4
-	if _, _, err := Unscramble([]Shard{shards[0], other}); !errors.As(err, &conflict) {
+	files := filesOf(t, []Shard{shards[0], other})
+	var conflict *ConflictError
+	if _, err := Unscramble(files, Options{}); !errors.As(err, &conflict) || conflict.Field != "n" {
 		t.Fatalf("shards that disagree about the total: got %v", err)
 	}
 	wrong := shards[1]
 	wrong.Number = 9
-	if _, _, err := Unscramble([]Shard{shards[0], wrong}); !errors.Is(err, ErrSettings) {
+	if _, err := wrong.MarshalBinary(); !errors.Is(err, ErrSettings) {
 		t.Fatalf("shard number above the total: got %v", err)
+	}
+	short := shards[1]
+	short.Data = short.Data[:MinLength-16]
+	if _, err := short.MarshalBinary(); !errors.Is(err, ErrLength) {
+		t.Fatalf("shard bytes too short: got %v", err)
 	}
 }
 
 func TestAlteredShards(t *testing.T) {
 	s := Secret{Kind: File, Name: "will.pdf", Content: random(t, 9000)}
 	shards := scramble(t, s, 2, 3)
+	// Shard 2, changed and written again with its checks, as someone
+	// changing it on purpose could.
 	altered := shards[1]
 	altered.Data = bytes.Clone(altered.Data)
 	altered.Data[100] ^= 0x40
+	files := filesOf(t, []Shard{shards[0], altered, shards[2]})
 
-	// With only the required number, a changed shard is caught by the fingerprint.
-	if _, _, err := Unscramble([]Shard{shards[0], altered}); !errors.Is(err, ErrMismatch) {
+	// With only the required number, nothing confirms the rebuild.
+	if _, err := Unscramble(files[:2], Options{}); !errors.Is(err, ErrMismatch) {
 		t.Fatalf("2 shards, one changed: got %v, want ErrMismatch", err)
 	}
 	// With a spare, the secret is rebuilt without it, and the changed one is named.
-	for _, given := range [][]Shard{{shards[0], altered, shards[2]}, {altered, shards[0], shards[2]}, {shards[0], shards[2], altered}} {
-		got, bad, err := Unscramble(given)
-		if err != nil || !bytes.Equal(got.Content, s.Content) {
+	for _, given := range [][][]byte{files, {files[1], files[0], files[2]}, {files[0], files[2], files[1]}} {
+		res, err := Unscramble(given, Options{})
+		if err != nil || !sameSecret(res.Secret, s) {
 			t.Fatalf("3 shards, one changed: %v", err)
 		}
-		if len(bad) != 1 || given[bad[0]].Number != 2 {
-			t.Fatalf("the changed shard was not named: %v", bad)
+		if len(res.Named) != 1 || !bytes.Equal(given[res.Named[0]], files[1]) {
+			t.Fatalf("the changed shard was not named: %v", res.Named)
 		}
 	}
 }
@@ -508,26 +511,32 @@ func TestChecks(t *testing.T) {
 
 func TestVerifyCatchesDamage(t *testing.T) {
 	s := Secret{Kind: File, Name: "a", Content: random(t, 10000)}
-	plain, err := encode(s)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// 3 of 5 rebuilds from all 10 combinations; 2 of 50 and 3 of 20 have more
 	// than 1,000, so they rebuild from the first shards and check the others
 	// against them.
 	for _, kn := range [][2]int{{3, 5}, {2, 50}, {3, 20}} {
 		k, n := kn[0], kn[1]
 		shards := scramble(t, s, k, n)
-		if err := verify(shards, plain); err != nil {
+		data := make([][]byte, n)
+		xs := make([]byte, n)
+		for i, sh := range shards {
+			data[i] = sh.Data
+			xs[i] = byte(sh.Number)
+		}
+		plain, err := Combine(xs[:k], data[:k])
+		if err != nil {
 			t.Fatal(err)
 		}
-		for i := range shards {
+		if err := verify(data, k, plain); err != nil {
+			t.Fatal(err)
+		}
+		for i := range data {
 			at := (i * 997) % len(plain)
-			shards[i].Data[at] ^= 1
-			if err := verify(shards, plain); !errors.Is(err, ErrCheck) {
+			data[i][at] ^= 1
+			if err := verify(data, k, plain); !errors.Is(err, ErrCheck) {
 				t.Fatalf("%d of %d, damage to shard %d: got %v, want ErrCheck", k, n, i+1, err)
 			}
-			shards[i].Data[at] ^= 1
+			data[i][at] ^= 1
 		}
 	}
 }
@@ -537,14 +546,14 @@ func TestVerifyCatchesDamage(t *testing.T) {
 // secret, by trying them all for 3 of 20 (1,140 combinations).
 func TestCheckCoversEveryCombination(t *testing.T) {
 	s := Secret{Kind: Text, Content: []byte("correct horse battery staple")}
-	shards := scramble(t, s, 3, 20)
+	files := scrambleFiles(t, s, 3, 20)
 	if _, every := Checks(3, 20); every {
 		t.Fatal("3 of 20 should have more than 1,000 combinations")
 	}
 	tried := 0
 	subsets(20, 3, func(c []int) {
-		got, bad, err := Unscramble([]Shard{shards[c[0]], shards[c[1]], shards[c[2]]})
-		if err != nil || !bytes.Equal(got.Content, s.Content) || len(bad) != 0 {
+		res, err := Unscramble([][]byte{files[c[0]], files[c[1]], files[c[2]]}, Options{})
+		if err != nil || !sameSecret(res.Secret, s) || len(res.Named) != 0 {
 			t.Fatalf("shards %v: %v", c, err)
 		}
 		tried++
@@ -577,12 +586,19 @@ func TestNames(t *testing.T) {
 }
 
 func TestDecodeRefusesOddBlocks(t *testing.T) {
-	good, err := encode(Secret{Kind: File, Name: "a.txt", Content: []byte("hello")})
+	const n = 3
+	good, err := encode(Secret{Kind: File, Name: "a.txt", Content: []byte("hello")}, n)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decode(good); err != nil {
+	if _, err := decode(good, n); err != nil {
 		t.Fatal(err)
+	}
+	// decode doesn't look at the naming keys and check pads.
+	keyed := bytes.Clone(good)
+	copy(keyed[len(keyed)-perShard*n:], random(t, perShard*n))
+	if s, err := decode(keyed, n); err != nil || s.Name != "a.txt" || string(s.Content) != "hello" {
+		t.Fatalf("with naming keys and check pads: %v", err)
 	}
 	type change struct {
 		what string
@@ -593,34 +609,36 @@ func TestDecodeRefusesOddBlocks(t *testing.T) {
 		{"text with a name", func(b []byte) { b[0] = byte(Text) }},
 		{"name longer than the block allows", func(b []byte) { b[1] = 255 }},
 		{"content longer than the block", func(b []byte) { b[9] = 0x10 }},
-		{"stray byte after the content", func(b []byte) { b[len(b)-SumSize-1] = 1 }},
+		{"stray byte before the naming keys", func(b []byte) { b[len(b)-perShard*n-1] = 1 }},
+		{"stray byte just after the content", func(b []byte) { b[20] = 1 }},
 		{"unsafe name", func(b []byte) { b[2] = '/' }},
 	} {
 		b := bytes.Clone(good)
 		c.do(b)
-		reseal(b)
-		if _, err := decode(b); !errors.Is(err, ErrFormat) {
+		if _, err := decode(b, n); !errors.Is(err, ErrFormat) {
 			t.Errorf("%s: got %v, want ErrFormat", c.what, err)
 		}
 	}
-	b := bytes.Clone(good)
-	b[20] ^= 1
-	if _, err := decode(b); !errors.Is(err, ErrMismatch) {
-		t.Errorf("changed without fixing the fingerprint: got %v, want ErrMismatch", err)
+	if _, err := decode(good[:fixedLen+perShard*n-1], n); !errors.Is(err, ErrFormat) {
+		t.Errorf("too short for its naming keys and check pads: got %v, want ErrFormat", err)
 	}
 }
 
 func FuzzParse(f *testing.F) {
 	// Small seeds: the fuzzer's minimizer takes time that grows with the square
-	// of an input's size, and real shards are at least 4 KB.
-	for _, s := range []Shard{
-		{Required: 2, Total: 3, Number: 1, Data: []byte("abcd")},
-		{Required: 255, Total: 255, Number: 255, Hardware: true},
+	// of an input's size, and real shards are at least 4 KB. These are headers,
+	// some with a few bytes after them.
+	for _, h := range []struct {
+		hardware             bool
+		k, n, number, length int
+		more                 int
+	}{
+		{false, 2, 3, 1, MinLength, 0},
+		{true, 255, 255, 255, 12288, 16},
+		{true, 2, 2, 2, 4, 4 + ChecksSize + SumSize},
 	} {
-		b, err := s.MarshalBinary()
-		if err != nil {
-			f.Fatal(err)
-		}
+		b := make([]byte, HeaderSize+h.more)
+		writeHeader(b, [16]byte{1, 2, 3}, h.hardware, h.k, h.n, h.number, h.length)
 		f.Add(b)
 	}
 	f.Add([]byte("OXS1"))
@@ -640,23 +658,24 @@ func FuzzParse(f *testing.F) {
 
 func FuzzDecode(f *testing.F) {
 	// Blocks without the zero bytes that pad real ones to at least 4 KB, which
-	// decode accepts too.
-	f.Add([]byte{byte(Text), 0, 4, 0, 0, 0, 0, 0, 0, 0, 'f', 'u', 'z', 'z'})
-	f.Add([]byte{byte(File), 1, 'a', 1, 0, 0, 0, 0, 0, 0, 0, 'b', 0, 0})
-	f.Add([]byte{byte(Folder), 2, 'd', 'r', 0, 0, 0, 0, 0, 0, 0, 0})
-	f.Fuzz(func(t *testing.T, body []byte) {
-		// Give every input a matching fingerprint, so decode looks past it.
-		sum := sha256.Sum256(body)
-		s, err := decode(append(bytes.Clone(body), sum[:]...))
+	// decode accepts too. Each is followed by the naming keys and check pads
+	// of n shards, which decode doesn't look at.
+	f.Add(byte(0), []byte{byte(Text), 0, 4, 0, 0, 0, 0, 0, 0, 0, 'f', 'u', 'z', 'z'})
+	f.Add(byte(1), []byte{byte(File), 1, 'a', 1, 0, 0, 0, 0, 0, 0, 0, 'b', 0, 0})
+	f.Add(byte(0), []byte{byte(Folder), 2, 'd', 'r', 0, 0, 0, 0, 0, 0, 0, 0})
+	f.Fuzz(func(t *testing.T, total byte, body []byte) {
+		n := 2 + int(total%4)
+		block := append(bytes.Clone(body), bytes.Repeat([]byte{0xa5}, perShard*n)...)
+		s, err := decode(block, n)
 		if err != nil {
 			return
 		}
-		b, err := encode(s)
+		b, err := encode(s, n)
 		if err != nil {
 			t.Fatalf("decode returned a secret encode refuses: %v", err)
 		}
-		again, err := decode(b)
-		if err != nil || again.Kind != s.Kind || again.Name != s.Name || !bytes.Equal(again.Content, s.Content) {
+		again, err := decode(b, n)
+		if err != nil || !sameSecret(again, s) {
 			t.Fatalf("decoded secret does not round trip: %v", err)
 		}
 	})

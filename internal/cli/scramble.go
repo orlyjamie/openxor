@@ -154,7 +154,7 @@ func (j scrambleJob) run(stdin io.Reader, stdout, stderr io.Writer) error {
 	if j.path == "" {
 		secret = shard.Secret{Kind: shard.Text}
 	}
-	need, err := shard.Need(secret, j.k)
+	need, err := shard.Need(secret, j.k, j.n)
 	if err != nil {
 		return err
 	}
@@ -168,7 +168,7 @@ func (j scrambleJob) run(stdin io.Reader, stdout, stderr io.Writer) error {
 			return err
 		}
 		secret = shard.Secret{Kind: shard.Text, Content: text}
-		if need, err = shard.Need(secret, j.k); err != nil {
+		if need, err = shard.Need(secret, j.k, j.n); err != nil {
 			return err
 		}
 		if rnd.hasHardware() && rnd.speed == 0 && need > quickBytes {
@@ -188,7 +188,7 @@ func (j scrambleJob) run(stdin io.Reader, stdout, stderr io.Writer) error {
 			clear(s.Data)
 		}
 	}()
-	size := shard.HeaderSize + len(shards[0].Data) + shard.SumSize
+	size := shard.Overhead + len(shards[0].Data)
 	fmt.Fprintf(stderr, "✓ Saved %d shards of %s each:\n", j.n, humanSize(uint64(size)))
 	for _, name := range names {
 		fmt.Fprintln(stdout, name)
@@ -911,14 +911,27 @@ func rebuildSecret(shards []shard.Shard, from []string, damaged int, stderr io.W
 	if len(shards) == 0 && damaged > 0 {
 		return shard.Secret{}, errors.New("every shard you gave is damaged, so there is nothing to rebuild from")
 	}
-	secret, misfits, err := shard.Unscramble(shards)
+	files := make([][]byte, len(shards))
+	defer func() {
+		for _, b := range files {
+			clear(b)
+		}
+	}()
+	for i, s := range shards {
+		b, err := s.MarshalBinary()
+		if err != nil {
+			return shard.Secret{}, err
+		}
+		files[i] = b
+	}
+	res, err := shard.Unscramble(files, shard.Options{})
 	if err != nil {
 		return shard.Secret{}, unscrambleError(err, shards, from, damaged)
 	}
-	for _, i := range misfits {
+	for _, i := range res.Named {
 		fmt.Fprintf(stderr, "%s doesn't fit with the shards openxor rebuilt from, so either it or one of those was changed. openxor rebuilt without it.\n", from[i])
 	}
-	return secret, nil
+	return res.Secret, nil
 }
 
 // saveRebuilt saves a rebuilt file or folder in outDir, or shows a typed
