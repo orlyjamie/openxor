@@ -161,6 +161,7 @@ The script uses the exact Go version named in `go.mod` (Go downloads it first if
 | `internal/words/` | the EFF long word list, for pickup codes and the emergency wipe's three words |
 | `internal/pad/` | one-time pad primitives (XOR so far) |
 | `docs/whitepaper.md` | the white paper: the design in full |
+| `SECURITY.md` | how to report a weakness privately |
 | `scripts/check_vectors.py` | checks the test vectors with a second implementation, written in Python from the white paper alone |
 | `scripts/check_shard_vectors.py` | checks the shard test vectors with a second implementation, in Python, recomputing every byte of every shard, rebuilding from every combination of shards and running every negative case through its own unscramble; with `--self-test`, it checks on its own that forged or changed shards are refused |
 | `scripts/check_extractor.py` | checks the extractor's known answers with a second implementation, in Python |
@@ -186,6 +187,10 @@ wrangler pages deploy dist/site --project-name openxor --branch main
 ```
 
 To make a release, tag a commit on main whose tests passed and push the tag (`git tag v0.1.0 <commit>` then `git push origin v0.1.0`). Look over the draft release on GitHub, press Publish release, then rebuild the site with that release's `release.json`.
+
+## Reporting a weakness
+
+Please report security weaknesses privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
 
 ## Author and licence
 
